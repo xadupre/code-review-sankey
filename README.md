@@ -1,0 +1,102 @@
+# Code Review Sankey
+
+A VS Code extension for reviewing Git directory changes side by side, with a
+file tree, inline highlights, Sankey links, and a clickable change overview.
+
+![Code Review Sankey: file tree, side-by-side diff with Sankey links, overview ruler and review notes](images/screenshot.png)
+
+## Install
+
+Run `./install.sh` to build the extension package and install it with
+`code --install-extension`, then reload VS Code windows. Requires Node.js 22+,
+npm, and the VS Code `code` command.
+
+## Run
+
+Run `./start.sh [directory]` to compile the extension and open a VS Code
+development window. The optional directory is the workspace to open; by default
+the script opens this repository's parent directory. Requires Git, Node.js 22+,
+npm, and the VS Code Desktop `code` command.
+
+In the Extension Development Host, right-click a directory in Explorer and
+select **Code Review Sankey → Local Changes** or **Changes Since main**. The
+same commands are available from the Command Palette.
+
+## Compare
+
+- **Local changes vs HEAD** includes staged, unstaged, and untracked files.
+- **Changes since main (including local)** compares from the merge base of
+  `main` and HEAD, including local changes. Uses `origin/main` if needed.
+
+The selected directory scopes the file list. The extension does not fetch or
+modify your Git state; run `git fetch` to update `main`. Unsaved editor changes
+are not included. Renames appear as deletions and additions; binary files are
+identified but not displayed.
+
+Press **Ctrl+F** (**Cmd+F** on macOS) or click **Find** to search the open
+file (both versions, case-insensitive). **Enter**/**Shift+Enter** (or **F3**)
+go to the next/previous match; the count and line are shown next to the box,
+and **No matches** when nothing is found. The file filter on the left only
+matches paths; press **Enter** there to open the first matching file.
+
+Right-click a file in the tree and choose **Open in New Editor Tab** to open
+the working-tree version beside the diff.
+
+Click a line to append its `path:line` reference to the review notes box at the
+bottom (`(base)` marks lines of the old version) and type a comment after it.
+Double-click a reference in the box to jump back to that line. Drag the bar
+above the box to resize it. Notes are kept with the panel; **Copy** puts them on
+the clipboard and **Clear** empties the box.
+
+Modified files whose changes are only comments are marked **comments** in the
+tree, and comment-only change blocks are dimmed in the overview ruler.
+Supported: Python (docstrings count as comments), C/C++, C#, Java,
+JavaScript/TypeScript (not JSX), shell, Makefile and PowerShell. Detection is
+conservative: whitespace-only changes and anything the lexer is unsure about
+are not marked.
+
+Possible secrets and identifiers (passwords, tokens, API keys, private keys,
+credentials in URLs, IP and MAC addresses, GUIDs, e-mail addresses) are
+highlighted, with a white line in the overview ruler; click one for details.
+Loopback, private, link-local and documentation IP addresses get a **!**
+because they are usually harmless. Files whose changed
+lines contain one are marked **secrets** in the tree. Right-click a highlighted
+value and choose **Not Sensitive: Add to Allowlist** to ignore it from then on;
+the list is stored in `~/.cache/code-review-sankey/allowlist.json`, or in the
+file set by the `codeReviewSankey.allowlistPath` setting.
+
+### Custom search expressions
+
+Click **Search expressions...** in the diff toolbar to add exact text or a
+regular expression, or remove an existing expression. Expressions are saved in
+VS Code's workspace settings (folder settings in a multi-root workspace, user
+settings if no workspace is open). Open diff views refresh automatically.
+
+You can also edit `codeReviewSankey.searchExpressions` in settings:
+
+```json
+"codeReviewSankey.searchExpressions": [
+  { "expression": "internal.example", "regex": false },
+  { "expression": "TASK-\\d+", "regex": true }
+]
+```
+
+Searches are case-sensitive and run separately on each line. Regex entries use
+JavaScript syntax without `/` delimiters; the entire non-empty match is
+highlighted. Matches use the same highlighting, details popup, overview marks,
+**secrets** file badge and allowlist as built-in detection. As with secrets, file
+badges consider only added or removed lines, while the open file highlights both
+versions including unchanged context. The existing 10,000-character line limit
+also applies to custom searches. Avoid expensive regexes on large diffs.
+
+## Package and test
+
+```sh
+npm test
+npm run lint
+npm run package
+code --install-extension code-review-sankey-0.1.0.vsix
+```
+
+Tests use temporary Git repositories and Chromium. Install Chromium for browser
+tests with `npx playwright install chromium`.

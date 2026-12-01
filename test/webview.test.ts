@@ -1,0 +1,518 @@
+import assert from "node:assert/strict";
+import { readFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import path from "node:path";
+import { test } from "node:test";
+import { chromium } from "playwright";
+import { DiffRepository } from "../src/git";
+import { renderHtml } from "../src/render";
+import { compileSearchExpressions } from "../src/search-expressions";
+import type { DiffMode, DiffSnapshot } from "../src/types";
+import { commit, createRepository, git, write } from "./helpers";
+
+test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switches modes", async (t) => {
+  const directory = await createRepository();
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const lines = Array.from({ length: 240 }, (_, index) => `line ${index + 1}`);
+  await write(directory, "src/code.txt", `${lines.join("\n")}\n`);
+  await write(directory, "src/doc.py", "x = 1  # old\n");
+  await commit(directory);
+  await git(directory, "switch", "-c", "feature");
+  await write(directory, "branch.txt", "committed on branch\n");
+  await commit(directory);
+  const changed = [...lines];
+  changed.splice(10, 1, "changed line");
+  changed.splice(100, 1, "first inserted", "second inserted", "third inserted");
+  changed.splice(200, 1, 'password = "hunter22" # host 10.0.0.1');
+  await write(directory, "src/code.txt", `${changed.join("\n")}\n`);
+  await write(directory, "src/doc.py", "x = 1  # new\n");
+  await write(directory, "unsafe.txt", "<img src=x onerror=alert(1)>\n");
+  await write(directory, "new.bin", Buffer.from([0, 1, 2]));
+  const repository = await DiffRepository.open(directory);
+  const server = createServer((request, response) => {
+    void (async () => {
+      if (request.url === "/") {
+        response.setHeader("Content-Type", "text/html");
+        response.end(
+          renderHtml(
+            {
+              script: `${origin}/app.js`,
+              style: `${origin}/app.css`,
+              cspSource: origin,
+            },
+            "local",
+          ),
+        );
+      } else if (
+        ["/app.js", "/diff.js", "/app.css"].includes(request.url ?? "")
+      ) {
+        const name = request.url!.slice(1);
+        response.setHeader(
+          "Content-Type",
+          name.endsWith(".css") ? "text/css" : "text/javascript",
+        );
+        response.end(await readFile(path.join(process.cwd(), "media", name)));
+      } else {
+        response.writeHead(404);
+        response.end();
+      }
+    })().catch((error: unknown) => {
+      response.writeHead(500);
+      response.end(String(error));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(
+    () =>
+      new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      ),
+  );
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const origin = `http://127.0.0.1:${address.port}`;
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({
+    viewport: { width: 1400, height: 900 },
+  });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+  let snapshot: DiffSnapshot;
+  const opened: string[] = [];
+  const copied: string[] = [];
+  let expressionEdits = 0;
+  let nextExpressions: { expression: string; regex: boolean }[] = [];
+  await page.exposeFunction(
+    "hostMessage",
+    async (message: {
+      type: string;
+      requestId: number;
+      mode: DiffMode;
+      path: string;
+      text: string;
+    }) => {
+      let response: object;
+      try {
+        if (message.type === "list") {
+          snapshot = await repository.snapshot(message.mode);
+          response = { type: "list", requestId: message.requestId, snapshot };
+        } else if (message.type === "file") {
+          const file = await repository.loadFile(snapshot, message.path);
+          response = { type: "file", requestId: message.requestId, file };
+        } else if (message.type === "expressions") {
+          expressionEdits++;
+          repository.expressions = compileSearchExpressions(nextExpressions);
+          response = { type: "refresh" };
+        } else if (message.type === "copy") {
+          copied.push(message.text);
+          return;
+        } else {
+          opened.push(message.path);
+          return;
+        }
+      } catch (error) {
+        response = {
+          type: "error",
+          requestId: message.requestId,
+          error: String(error),
+        };
+      }
+      await page.evaluate(
+        (data) => window.dispatchEvent(new MessageEvent("message", { data })),
+        response,
+      );
+    },
+  );
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      acquireVsCodeApi: () => ({
+        getState: () => undefined,
+        setState: () => {},
+        postMessage: (message: unknown) => {
+          const host = Reflect.get(window, "hostMessage") as (
+            message: unknown,
+          ) => Promise<void>;
+          void host(message);
+        },
+      }),
+    });
+  });
+  await page.goto(origin);
+  await page.locator('#tree button[data-path="src/code.txt"]').click();
+  await page.waitForFunction(
+    () => document.querySelectorAll("#new .line").length === 242,
+  );
+  assert.equal(await page.locator("#old .removed").count(), 3);
+  assert.equal(await page.locator("#new .added").count(), 5);
+  await page.waitForFunction(() => !!document.querySelector("#links path"));
+  const hovered = page.locator("#new .added").first();
+  const block = await hovered.getAttribute("data-change");
+  await hovered.hover();
+  await page.waitForFunction(() => !!document.querySelector("#links .hover"));
+  assert.ok((await page.locator("#old .removed.hover").count()) > 0);
+  assert.equal(
+    await page.locator("#new .line.hover").count(),
+    await page.locator(`#new .line[data-change="${block}"]`).count(),
+  );
+  await page.locator("#side-labels").hover();
+  assert.equal(await page.locator(".line.hover").count(), 0);
+  assert.ok((await page.locator("#old mark").count()) > 0);
+  assert.ok(await page.locator("#added-marks").getAttribute("d"));
+  assert.deepEqual(
+    await page
+      .locator("#new .sensitive")
+      .evaluateAll((items) => items.map((item) => item.textContent)),
+    ["hunter22", "10.0.0.1"],
+  );
+  assert.equal(
+    await page.locator("#new .sensitive.reserved").textContent(),
+    "10.0.0.1",
+  );
+  assert.equal(
+    await page
+      .locator("#new .sensitive.reserved")
+      .evaluate((element) => getComputedStyle(element, "::after").content),
+    '"!"',
+  );
+  assert.ok(await page.locator("#new-sensitive-marks").getAttribute("d"));
+  assert.deepEqual(
+    JSON.parse(
+      (await page
+        .locator("#new .sensitive")
+        .first()
+        .getAttribute("data-vscode-context"))!,
+    ),
+    {
+      webviewSection: "sensitive",
+      sensitiveValue: "hunter22",
+      preventDefaultContextMenuItems: true,
+    },
+  );
+  assert.equal(
+    await page.locator("#old-sensitive-marks").getAttribute("d"),
+    "",
+  );
+  assert.equal(
+    await page.locator("#added-comment-marks").getAttribute("d"),
+    "",
+  );
+  await page.keyboard.press("Control+f");
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.id),
+    "find-text",
+  );
+  await page.keyboard.type("INSERTED");
+  assert.equal(
+    await page.locator("#find-count").textContent(),
+    "1 of 3 (working tree line 101)",
+  );
+  await page.keyboard.press("Enter");
+  assert.equal(
+    await page.locator("#find-count").textContent(),
+    "2 of 3 (working tree line 102)",
+  );
+  assert.ok(
+    (await page.locator("#new").evaluate((element) => element.scrollTop)) >
+      1500,
+  );
+  await page.keyboard.press("Shift+Enter");
+  await page.keyboard.press("Shift+Enter");
+  assert.match((await page.locator("#find-count").textContent())!, /^3 of 3/);
+  assert.equal(
+    await page.evaluate(
+      () =>
+        (CSS.highlights as unknown as Map<string, Set<Range>>).get("find")
+          ?.size,
+    ),
+    3,
+  );
+  await page.locator("#find-text").fill("line 1");
+  assert.match(
+    (await page.locator("#find-count").textContent())!,
+    /^1 of \d+ \(base line 1\)/,
+  );
+  await page.locator("#find-text").fill("e");
+  for (let i = 0; i < 21; i++) await page.keyboard.press("Enter");
+  const currentLeft = () =>
+    page.evaluate(
+      () =>
+        [
+          ...(CSS.highlights as unknown as Map<string, Set<Range>>).get(
+            "find-current",
+          )!,
+        ][0]!.getBoundingClientRect().left,
+    );
+  assert.match(
+    (await page.locator("#find-count").textContent())!,
+    /^22 of \d+ \(working tree line 11\)/,
+  );
+  const firstLeft = await currentLeft();
+  await page.keyboard.press("Enter");
+  assert.match(
+    (await page.locator("#find-count").textContent())!,
+    /^23 of \d+ \(working tree line 11\)/,
+  );
+  assert.ok((await currentLeft()) > firstLeft);
+  await page.locator("#find-text").fill("not in this file");
+  assert.equal(await page.locator("#find-count").textContent(), "No matches");
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#find").isHidden(), true);
+  assert.equal(
+    await page.evaluate(
+      () => (CSS.highlights as unknown as Map<string, unknown>).size,
+    ),
+    0,
+  );
+  await page.locator("#new").evaluate((element) => (element.scrollTop = 0));
+  await page.locator("#next").click();
+  assert.equal(
+    await page.locator("#file-status").textContent(),
+    "Change 1 of 3",
+  );
+  await page.locator("#next").click();
+  assert.equal(
+    await page.locator("#file-status").textContent(),
+    "Change 2 of 3",
+  );
+  await page.waitForFunction(
+    () => document.getElementById("new")!.scrollTop > 1000,
+  );
+  const scrolled = await page
+    .locator("#new")
+    .evaluate((element) => element.scrollTop);
+  await page.evaluate(() => {
+    const flags = { emptied: false };
+    Reflect.set(window, "flags", flags);
+    new MutationObserver(() => {
+      if (
+        !document.querySelector("#new .line") ||
+        !document.querySelector("#tree button")
+      )
+        flags.emptied = true;
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+  nextExpressions = [{ expression: "third inserted", regex: false }];
+  await page.locator("#expressions").click();
+  await page.waitForFunction(
+    () =>
+      document.querySelector("#new .sensitive")?.textContent ===
+      "third inserted",
+  );
+  assert.equal(
+    await page.locator("#new").evaluate((element) => element.scrollTop),
+    scrolled,
+  );
+  assert.equal(
+    await page.locator("#file-status").textContent(),
+    "Change 2 of 3",
+  );
+  assert.equal(
+    await page.evaluate(
+      () => (Reflect.get(window, "flags") as { emptied: boolean }).emptied,
+    ),
+    false,
+  );
+  nextExpressions = [];
+  await page.locator("#expressions").click();
+  await page.waitForFunction(
+    () =>
+      !Array.from(document.querySelectorAll("#new .sensitive")).some(
+        (item) => item.textContent === "third inserted",
+      ),
+  );
+  await page.locator("#overview").focus();
+  await page.keyboard.press("End");
+  await page.waitForFunction(() => {
+    const pane = document.getElementById("new")!;
+    return pane.scrollTop >= pane.scrollHeight - pane.clientHeight - 1;
+  });
+  await page.keyboard.press("Home");
+  await page.waitForFunction(
+    () => document.getElementById("new")!.scrollTop === 0,
+  );
+  await page.locator("#new").evaluate((element) => {
+    element.scrollTop = 500;
+  });
+  await page.waitForFunction(
+    () => document.getElementById("old")!.scrollTop > 400,
+  );
+  await page.locator("#sync").uncheck();
+  const oldTop = await page
+    .locator("#old")
+    .evaluate((element) => element.scrollTop);
+  await page.locator("#new").evaluate((element) => {
+    element.scrollTop += 200;
+  });
+  await page.waitForTimeout(100);
+  assert.equal(
+    await page.locator("#old").evaluate((element) => element.scrollTop),
+    oldTop,
+  );
+  await page.locator("#divider").focus();
+  await page.keyboard.press("ArrowRight");
+  assert.equal(
+    await page.locator("#divider").getAttribute("aria-valuenow"),
+    "53",
+  );
+  await page.locator("#tree-divider").focus();
+  await page.keyboard.press("ArrowRight");
+  assert.equal(
+    await page
+      .locator("#sidebar")
+      .evaluate((element) => element.getBoundingClientRect().width),
+    240,
+  );
+  await page.locator("#new .sensitive.reserved").click();
+  assert.match(
+    (await page.locator("#secret-info").textContent())!,
+    /Possible IP address10\.0\.0\.1! This is a private network address/,
+  );
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#secret-info").isHidden(), true);
+  assert.deepEqual(
+    JSON.parse(
+      (await page
+        .locator('#tree button[data-path="src/code.txt"]')
+        .getAttribute("data-vscode-context"))!,
+    ),
+    {
+      webviewSection: "file",
+      filePath: "src/code.txt",
+      fileOpenable: true,
+      preventDefaultContextMenuItems: true,
+    },
+  );
+  assert.equal(await page.locator("#notes").isHidden(), true);
+  await page.locator('#new .line[data-line="11"] .line-code').click();
+  await page.keyboard.type("why this change?");
+  await page.locator('#old .line[data-line="12"] .line-code').click();
+  await page.keyboard.type("keep this");
+  assert.equal(
+    await page.locator("#notes-text").inputValue(),
+    "src/code.txt:11 why this change?\nsrc/code.txt:12 (base) keep this",
+  );
+  const notesHeight = () =>
+    page
+      .locator("#notes-text")
+      .evaluate((element) => element.getBoundingClientRect().height);
+  assert.equal(await notesHeight(), 96);
+  await page.locator("#notes-divider").focus();
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await notesHeight(), 112);
+  const handle = (await page.locator("#notes-divider").boundingBox())!;
+  await page.mouse.move(handle.x + 20, handle.y + 3);
+  await page.mouse.down();
+  await page.mouse.move(handle.x + 20, handle.y - 47);
+  await page.mouse.up();
+  assert.equal(await notesHeight(), 162);
+  await page.locator("#notes-copy").click();
+  await page.waitForTimeout(100);
+  assert.deepEqual(copied, [
+    "src/code.txt:11 why this change?\nsrc/code.txt:12 (base) keep this",
+  ]);
+  await page.locator('#tree button[data-path="new.bin"]').click();
+  await page.waitForFunction(
+    () => document.getElementById("filename")!.textContent === "new.bin",
+  );
+  await page.locator("#notes-text").evaluate((element: HTMLTextAreaElement) => {
+    const position = element.value.indexOf("(base)");
+    element.setSelectionRange(position, position);
+    element.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  });
+  await page.locator('#old .line.goto[data-line="12"]').waitFor();
+  assert.equal(await page.locator("#filename").textContent(), "src/code.txt");
+  assert.equal(
+    await page.locator("#old").evaluate((element) => element.scrollTop),
+    8 * 22,
+  );
+  await page.locator("#new").evaluate((element) => (element.scrollTop = 0));
+  await page.locator("#notes-text").dblclick({ position: { x: 30, y: 10 } });
+  await page.locator('#new .line.goto[data-line="11"]').waitFor();
+  assert.equal(
+    await page.locator("#new").evaluate((element) => element.scrollTop),
+    7 * 22,
+  );
+  await page.locator("#open").click();
+  await page.waitForFunction(
+    () => document.getElementById("filename")!.textContent === "src/code.txt",
+  );
+  assert.deepEqual(opened, ["src/code.txt"]);
+  await page.locator("#filter").fill("unsafe");
+  assert.equal(await page.locator("#tree button").count(), 1);
+  await page.locator("#filter").press("Enter");
+  await page.waitForFunction(
+    () =>
+      document.querySelector("#new .line-code")?.textContent ===
+      "<img src=x onerror=alert(1)>",
+  );
+  assert.equal(await page.locator("#new img").count(), 0);
+  nextExpressions = [{ expression: "<img src=x", regex: false }];
+  await page.locator("#expressions").click();
+  await page.waitForFunction(
+    () =>
+      document.querySelector("#new .sensitive")?.textContent === "<img src=x",
+  );
+  assert.equal(expressionEdits, 3);
+  assert.equal(
+    await page
+      .locator('#tree button[data-path="unsafe.txt"] .sensitive-file')
+      .count(),
+    1,
+  );
+  await page.locator("#new .sensitive").click();
+  assert.match(
+    (await page.locator("#secret-info").textContent())!,
+    /Search text: <img src=x/,
+  );
+  await page.waitForFunction(
+    () => !!document.getElementById("new-sensitive-marks")!.getAttribute("d"),
+  );
+  assert.equal(await page.locator("#new img").count(), 0);
+  nextExpressions = [];
+  await page.locator("#expressions").click();
+  await page.waitForFunction(
+    () =>
+      document.querySelector("#new .line-code")?.textContent ===
+        "<img src=x onerror=alert(1)>" &&
+      !document.querySelector("#new .sensitive"),
+  );
+  assert.equal(expressionEdits, 4);
+  await page.locator("#filter").fill("");
+  await page.locator('#tree button[data-path="new.bin"]').click();
+  await page.waitForFunction(() =>
+    document.getElementById("file-status")!.textContent!.startsWith("Binary"),
+  );
+  assert.equal(await page.locator("#tree .comment-only").count(), 1);
+  assert.deepEqual(
+    await page
+      .locator("#tree button:has(.sensitive-file)")
+      .evaluateAll((items) => items.map((item) => item.dataset.path)),
+    ["src/code.txt"],
+  );
+  await page.locator('#tree button[data-path="src/doc.py"]').click();
+  await page.waitForFunction(() =>
+    document
+      .getElementById("file-status")!
+      .textContent!.includes("Only comments changed"),
+  );
+  await page.waitForFunction(
+    () => !!document.getElementById("added-comment-marks")!.getAttribute("d"),
+  );
+  assert.equal(await page.locator("#added-marks").getAttribute("d"), "");
+  await page.locator("#mode").selectOption("main");
+  await page.locator('#tree button[data-path="branch.txt"]').waitFor();
+  assert.match((await page.locator("#old-label").textContent())!, /merge-base/);
+  await page.locator("#mode").selectOption("local");
+  await page.waitForFunction(
+    () => document.querySelectorAll("#tree button").length === 4,
+  );
+  await write(directory, "new.bin", Buffer.from([0xff]));
+  await page.locator('#tree button[data-path="new.bin"]').click();
+  await page.locator("#error").waitFor({ state: "visible" });
+  assert.match((await page.locator("#error").textContent())!, /UTF-8/);
+  assert.deepEqual(errors, []);
+});

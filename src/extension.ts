@@ -1,0 +1,301 @@
+import * as vscode from "vscode";
+import { addToAllowlist, allowlistPath, loadAllowlist } from "./allowlist";
+import { DiffRepository } from "./git";
+import { renderHtml } from "./render";
+import {
+  compileSearchExpressions,
+  type SearchExpression,
+} from "./search-expressions";
+import type { DiffMode, DiffSnapshot } from "./types";
+
+/** Open panels, each with a function opening one of its files in an editor. */
+const panels = new Map<
+  vscode.WebviewPanel,
+  (path: string, preview: boolean) => Promise<void>
+>();
+
+function configuredAllowlist(): string {
+  return allowlistPath(
+    vscode.workspace
+      .getConfiguration("codeReviewSankey")
+      .get<string>("allowlistPath", ""),
+  );
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function configuredExpressions(resource: vscode.Uri) {
+  return compileSearchExpressions(
+    vscode.workspace
+      .getConfiguration("codeReviewSankey", resource)
+      .get<unknown>("searchExpressions", []),
+  );
+}
+
+async function editExpressions(resource: vscode.Uri): Promise<void> {
+  const config = vscode.workspace.getConfiguration(
+    "codeReviewSankey",
+    resource,
+  );
+  const expressions = config.get<SearchExpression[]>("searchExpressions", []);
+  compileSearchExpressions(expressions);
+  const items: (vscode.QuickPickItem & {
+    action: "text" | "regex" | "remove";
+    index?: number;
+  })[] = [
+    { label: "Add exact text...", action: "text" },
+    { label: "Add regular expression...", action: "regex" },
+    ...expressions.map((entry, index) => ({
+      label: `Remove: ${entry.expression}`,
+      description: entry.regex ? "Regular expression" : "Exact text",
+      action: "remove" as const,
+      index,
+    })),
+  ];
+  const selected = await vscode.window.showQuickPick(items, {
+    placeHolder: "Search expressions highlighted like secrets (case-sensitive)",
+  });
+  if (!selected) return;
+  let updated: SearchExpression[];
+  if (selected.action === "remove") {
+    updated = expressions.filter((_, index) => index !== selected.index);
+  } else {
+    const regex = selected.action === "regex";
+    const expression = await vscode.window.showInputBox({
+      title: regex ? "Add regular expression" : "Add exact text",
+      prompt: regex
+        ? "JavaScript regex without / delimiters; searches each line separately."
+        : "Case-sensitive text to highlight in the diff.",
+      ignoreFocusOut: true,
+      validateInput: (expression) => {
+        try {
+          compileSearchExpressions([{ expression, regex }]);
+          return undefined;
+        } catch (error) {
+          return errorMessage(error);
+        }
+      },
+    });
+    if (expression === undefined) return;
+    updated = [...expressions, { expression, regex }];
+  }
+  compileSearchExpressions(updated);
+  const target = vscode.workspace.getWorkspaceFolder(resource)
+    ? (vscode.workspace.workspaceFolders?.length ?? 0) > 1
+      ? vscode.ConfigurationTarget.WorkspaceFolder
+      : vscode.ConfigurationTarget.Workspace
+    : vscode.ConfigurationTarget.Global;
+  await config.update("searchExpressions", updated, target);
+}
+
+async function chooseDirectory(
+  uri?: vscode.Uri,
+): Promise<vscode.Uri | undefined> {
+  if (uri) return uri;
+  const folders = vscode.workspace.workspaceFolders ?? [];
+  const items = [
+    ...folders.map((folder) => ({
+      label: folder.name,
+      description: folder.uri.fsPath,
+      uri: folder.uri,
+    })),
+    { label: "Browse for a directory...", description: "", uri: undefined },
+  ];
+  const chosen = await vscode.window.showQuickPick(items, {
+    placeHolder: "Choose the Git directory to compare",
+  });
+  if (!chosen) return undefined;
+  if (chosen.uri) return chosen.uri;
+  return (
+    await vscode.window.showOpenDialog({
+      canSelectFiles: false,
+      canSelectFolders: true,
+      canSelectMany: false,
+      openLabel: "Compare directory",
+    })
+  )?.[0];
+}
+
+async function openDiff(
+  context: vscode.ExtensionContext,
+  mode: DiffMode,
+  uri?: vscode.Uri,
+): Promise<void> {
+  if (!vscode.workspace.isTrusted)
+    throw new Error("Trust this workspace before running Git comparisons.");
+  const directory = await chooseDirectory(uri);
+  if (!directory) return;
+  if (directory.scheme !== "file")
+    throw new Error("Virtual directories are not supported.");
+  const repository = await DiffRepository.open(directory.fsPath);
+  const media = vscode.Uri.joinPath(context.extensionUri, "media");
+  const panel = vscode.window.createWebviewPanel(
+    "codeReviewSankey",
+    "Directory Diff",
+    vscode.ViewColumn.Active,
+    {
+      enableScripts: true,
+      localResourceRoots: [media],
+      retainContextWhenHidden: true,
+    },
+  );
+  let snapshot: DiffSnapshot | undefined;
+  let generation = 0;
+  let disposed = false;
+  const openEntry = async (name: string, preview: boolean): Promise<void> => {
+    const entry = snapshot?.files.find((file) => file.path === name);
+    if (!entry || entry.status === "D" || entry.status === "T")
+      throw new Error("This file cannot be opened from the working tree.");
+    const target = vscode.Uri.joinPath(
+      vscode.Uri.file(repository.root),
+      entry.path,
+    );
+    await vscode.window.showTextDocument(target, {
+      preview,
+      viewColumn: preview ? vscode.ViewColumn.Active : vscode.ViewColumn.Beside,
+    });
+  };
+  const listener = panel.webview.onDidReceiveMessage(
+    async (message: unknown) => {
+      if (!message || typeof message !== "object") return;
+      if (!("type" in message) || !("requestId" in message)) return;
+      const { type, requestId } = message;
+      if (!Number.isSafeInteger(requestId)) return;
+      try {
+        if (
+          type === "list" &&
+          "mode" in message &&
+          (message.mode === "local" || message.mode === "main")
+        ) {
+          const currentGeneration = ++generation;
+          snapshot = undefined;
+          repository.expressions = configuredExpressions(directory);
+          repository.allowed = await loadAllowlist(configuredAllowlist());
+          const result = await repository.snapshot(message.mode);
+          if (disposed || generation !== currentGeneration) return;
+          snapshot = result;
+          await panel.webview.postMessage({
+            type: "list",
+            requestId,
+            snapshot,
+          });
+        } else if (
+          type === "file" &&
+          "path" in message &&
+          typeof message.path === "string"
+        ) {
+          if (!snapshot) throw new Error("Refresh the file list first.");
+          const currentGeneration = generation;
+          repository.expressions = configuredExpressions(directory);
+          repository.allowed = await loadAllowlist(configuredAllowlist());
+          const file = await repository.loadFile(snapshot, message.path);
+          if (disposed || generation !== currentGeneration) return;
+          await panel.webview.postMessage({ type: "file", requestId, file });
+        } else if (type === "expressions") {
+          await editExpressions(directory);
+        } else if (
+          type === "copy" &&
+          "text" in message &&
+          typeof message.text === "string"
+        ) {
+          await vscode.env.clipboard.writeText(message.text);
+          void vscode.window.setStatusBarMessage("Review notes copied.", 3000);
+        } else if (
+          type === "open" &&
+          "path" in message &&
+          typeof message.path === "string"
+        ) {
+          await openEntry(message.path, true);
+        }
+      } catch (error) {
+        if (type === "expressions")
+          await vscode.window.showErrorMessage(errorMessage(error));
+        else if (!disposed)
+          await panel.webview.postMessage({
+            type: "error",
+            requestId,
+            error: errorMessage(error),
+          });
+      }
+    },
+  );
+  panels.set(panel, openEntry);
+  panel.onDidDispose(() => {
+    panels.delete(panel);
+    disposed = true;
+    generation++;
+    listener.dispose();
+  });
+  panel.webview.html = renderHtml(
+    {
+      script: panel.webview
+        .asWebviewUri(vscode.Uri.joinPath(media, "app.js"))
+        .toString(),
+      style: panel.webview
+        .asWebviewUri(vscode.Uri.joinPath(media, "app.css"))
+        .toString(),
+      cspSource: panel.webview.cspSource,
+    },
+    mode,
+  );
+}
+
+export function activate(context: vscode.ExtensionContext): void {
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeConfiguration(async (event) => {
+      if (!event.affectsConfiguration("codeReviewSankey")) return;
+      for (const panel of panels.keys())
+        await panel.webview.postMessage({ type: "refresh" });
+    }),
+  );
+  context.subscriptions.push(
+    vscode.commands.registerCommand(
+      "codeReviewSankey.openFileInNewTab",
+      async (context?: { filePath?: unknown }) => {
+        const name = context?.filePath;
+        const open = [...panels].find(([panel]) => panel.active)?.[1];
+        if (typeof name !== "string" || !open) return;
+        try {
+          await open(name, false);
+        } catch (error) {
+          await vscode.window.showErrorMessage(errorMessage(error));
+        }
+      },
+    ),
+  );
+  context.subscriptions.push(
+    vscode.commands.registerCommand(
+      "codeReviewSankey.allowValue",
+      async (context?: { sensitiveValue?: unknown }) => {
+        const value = context?.sensitiveValue;
+        if (typeof value !== "string") return;
+        try {
+          const file = configuredAllowlist();
+          await addToAllowlist(value, file);
+          for (const panel of panels.keys())
+            await panel.webview.postMessage({ type: "refresh" });
+          void vscode.window.showInformationMessage(
+            `Added to the allowlist (${file}).`,
+          );
+        } catch (error) {
+          await vscode.window.showErrorMessage(errorMessage(error));
+        }
+      },
+    ),
+  );
+  for (const [command, mode] of [
+    ["codeReviewSankey.open", "local"],
+    ["codeReviewSankey.main", "main"],
+  ] as const)
+    context.subscriptions.push(
+      vscode.commands.registerCommand(command, async (uri?: vscode.Uri) => {
+        try {
+          await openDiff(context, mode, uri);
+        } catch (error) {
+          await vscode.window.showErrorMessage(errorMessage(error));
+        }
+      }),
+    );
+}

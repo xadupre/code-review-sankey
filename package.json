@@ -1,0 +1,171 @@
+{
+  "name": "code-review-sankey",
+  "displayName": "Code Review Sankey",
+  "description": "Review directory changes with side-by-side code, Sankey links and a change overview.",
+  "version": "0.1.0",
+  "publisher": "xadupre",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xadupre/code-review-sankey.git"
+  },
+  "engines": {
+    "vscode": "^1.96.0",
+    "node": ">=22"
+  },
+  "categories": [
+    "SCM Providers",
+    "Visualization"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "main": "./dist/src/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "codeReviewSankey.open",
+        "category": "Code Review Sankey",
+        "title": "Local Changes"
+      },
+      {
+        "command": "codeReviewSankey.main",
+        "category": "Code Review Sankey",
+        "title": "Changes Since main"
+      },
+      {
+        "command": "codeReviewSankey.allowValue",
+        "title": "Not Sensitive: Add to Allowlist",
+        "category": "Code Review Sankey"
+      },
+      {
+        "command": "codeReviewSankey.openFileInNewTab",
+        "title": "Open in New Editor Tab",
+        "category": "Code Review Sankey"
+      }
+    ],
+    "submenus": [
+      {
+        "id": "codeReviewSankey.compare",
+        "label": "Code Review Sankey"
+      }
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "submenu": "codeReviewSankey.compare",
+          "when": "explorerResourceIsFolder && isWorkspaceTrusted",
+          "group": "navigation"
+        }
+      ],
+      "codeReviewSankey.compare": [
+        {
+          "command": "codeReviewSankey.open",
+          "group": "navigation@1"
+        },
+        {
+          "command": "codeReviewSankey.main",
+          "group": "navigation@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "codeReviewSankey.open",
+          "when": "isWorkspaceTrusted"
+        },
+        {
+          "command": "codeReviewSankey.main",
+          "when": "isWorkspaceTrusted"
+        },
+        {
+          "command": "codeReviewSankey.allowValue",
+          "when": "false"
+        },
+        {
+          "command": "codeReviewSankey.openFileInNewTab",
+          "when": "false"
+        }
+      ],
+      "webview/context": [
+        {
+          "command": "codeReviewSankey.openFileInNewTab",
+          "when": "webviewId == 'codeReviewSankey' && webviewSection == 'file' && fileOpenable"
+        },
+        {
+          "command": "codeReviewSankey.allowValue",
+          "when": "webviewId == 'codeReviewSankey' && webviewSection == 'sensitive'"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Code Review Sankey",
+      "properties": {
+        "codeReviewSankey.searchExpressions": {
+          "type": "array",
+          "default": [],
+          "scope": "resource",
+          "markdownDescription": "Additional case-sensitive, line-by-line searches highlighted like secrets. Add or remove entries with **Search expressions...** in the diff view. Regular expressions use JavaScript syntax without `/` delimiters; the entire match is highlighted.",
+          "items": {
+            "type": "object",
+            "required": [
+              "expression",
+              "regex"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "expression": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Literal text or JavaScript regular expression."
+              },
+              "regex": {
+                "type": "boolean",
+                "default": false,
+                "description": "Interpret the expression as a regular expression instead of literal text."
+              }
+            }
+          }
+        },
+        "codeReviewSankey.allowlistPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "File storing values marked as not sensitive. Empty uses `~/.cache/code-review-sankey/allowlist.json`. Must be absolute; `~` is expanded."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "watch": "tsc -p . --watch",
+    "test": "npm run compile && node --test dist/test/*.test.js",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "vscode:prepublish": "npm run compile",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.0",
+    "@types/node": "^22.0.0",
+    "@types/vscode": "~1.96.0",
+    "@vscode/vsce": "^4.1.1",
+    "eslint": "^9.39.0",
+    "globals": "^16.0.0",
+    "playwright": "^1.56.0",
+    "prettier": "^3.6.0",
+    "typescript": "^5.9.0",
+    "typescript-eslint": "^8.46.0"
+  },
+  "overrides": {
+    "@vscode/vsce": {
+      "minimatch": "^11.0.9"
+    }
+  }
+}
