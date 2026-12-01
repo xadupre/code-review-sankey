@@ -1,14 +1,27 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
 test("start script validates the directory and launches the desktop CLI", async (t) => {
-  const root = process.cwd();
+  if (process.platform === "win32") {
+    t.skip("The launcher is a POSIX shell script.");
+    return;
+  }
+  const root = await realpath(process.cwd());
   const script = path.join(root, "start.sh");
-  const temporary = await mkdtemp(path.join(tmpdir(), "sankey-start-"));
+  const temporary = await realpath(
+    await mkdtemp(path.join(tmpdir(), "sankey-start-")),
+  );
   t.after(() => rm(temporary, { recursive: true, force: true }));
   const workspace = path.join(temporary, "workspace with spaces");
   const remote = path.join(temporary, "remote-cli");
