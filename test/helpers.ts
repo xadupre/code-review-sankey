@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
-import { devNull, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -15,7 +15,8 @@ export async function git(
     env: {
       ...process.env,
       GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: devNull,
+      // Git for Windows maps "/dev/null" to NUL but rejects os.devNull.
+      GIT_CONFIG_GLOBAL: "/dev/null",
     },
   });
   return stdout.trim();
