@@ -90,11 +90,11 @@ test("directory scope and literal Git pathspecs preserve unusual filenames", asy
   await write(directory, "outside.txt", "before\n");
   await commit(directory);
   await write(directory, "nested/[a].txt", "after\n");
-  await write(
-    directory,
-    "nested/:(glob)*\nfile.txt",
-    "<script>unsafe()</script>\n",
-  );
+  const unusualPath =
+    process.platform === "win32"
+      ? "nested/!special & file.txt"
+      : "nested/:(glob)*\nfile.txt";
+  await write(directory, unusualPath, "<script>unsafe()</script>\n");
   await write(directory, "outside.txt", "after\n");
   const repository = await DiffRepository.open(path.join(directory, "nested"));
   const snapshot = await repository.snapshot("local");
@@ -103,10 +103,7 @@ test("directory scope and literal Git pathspecs preserve unusual filenames", asy
     (await repository.loadFile(snapshot, "nested/[a].txt")).newLines,
     ["after"],
   );
-  const unusual = await repository.loadFile(
-    snapshot,
-    "nested/:(glob)*\nfile.txt",
-  );
+  const unusual = await repository.loadFile(snapshot, unusualPath);
   assert.deepEqual(unusual.newLines, ["<script>unsafe()</script>"]);
   await assert.rejects(
     repository.loadFile(snapshot, "outside.txt"),
@@ -339,7 +336,8 @@ test("snapshot flags modified files whose changes are only comments", async (t) 
   await write(directory, "a.py", 'x = 1  # new\n"""Docstring."""\n');
   await write(directory, "b.py", "x = 2\n");
   await write(directory, "c.txt", "# new\n");
-  await symlink("a.py", path.join(directory, "e.sh"));
+  if (process.platform !== "win32")
+    await symlink("a.py", path.join(directory, "e.sh"));
   await write(directory, "d.sh", "echo hi # note\n");
   const snapshot = await (
     await DiffRepository.open(directory)
@@ -349,7 +347,7 @@ test("snapshot flags modified files whose changes are only comments", async (t) 
     { path: "b.py", status: "M" },
     { path: "c.txt", status: "M" },
     { path: "d.sh", status: "M", commentOnly: true },
-    { path: "e.sh", status: "?" },
+    ...(process.platform === "win32" ? [] : [{ path: "e.sh", status: "?" }]),
   ]);
 });
 
@@ -389,7 +387,9 @@ test("files are flagged when changed lines contain possible secrets", async (t) 
   await commit(directory);
   await write(directory, "old.txt", "host 10.0.0.1\nvalue = 2\n");
   await git(directory, "rm", "-q", "removed.txt");
-  await write(directory, 'caf\u00e9 "x".env', "TOKEN=abcdef123456\n");
+  const credentialPath =
+    process.platform === "win32" ? "caf\u00e9 [x].env" : 'caf\u00e9 "x".env';
+  await write(directory, credentialPath, "TOKEN=abcdef123456\n");
   await write(
     directory,
     "new.txt",
@@ -401,7 +401,7 @@ test("files are flagged when changed lines contain possible secrets", async (t) 
     snapshot.files
       .filter((entry) => entry.sensitive)
       .map((entry) => entry.path),
-    ['caf\u00e9 "x".env', "new.txt", "removed.txt"],
+    [credentialPath, "new.txt", "removed.txt"],
   );
   const file = await repository.loadFile(snapshot, "old.txt");
   assert.deepEqual(file.newSensitive, [
