@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { appendFileSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { test } from "node:test";
-import { chromium } from "playwright";
+import { chromium, type Browser } from "playwright";
 import { DiffRepository } from "../src/git";
 import { renderHtml } from "../src/render";
 import { compileSearchExpressions } from "../src/search-expressions";
@@ -11,8 +12,17 @@ import type { DiffMode, DiffSnapshot } from "../src/types";
 import { commit, createRepository, git, write } from "./helpers";
 
 test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switches modes", async (t) => {
+  const progress = (stage: string) => {
+    const file = process.env.WEBVIEW_TEST_DIAGNOSTICS;
+    if (file) appendFileSync(file, `webview: ${stage}\n`);
+  };
+  progress("creating repository");
   const directory = await createRepository();
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  t.after(async () => {
+    progress("removing repository");
+    await rm(directory, { recursive: true, force: true });
+    progress("repository removed");
+  });
   const lines = Array.from({ length: 240 }, (_, index) => `line ${index + 1}`);
   await write(directory, "src/code.txt", `${lines.join("\n")}\n`);
   await write(directory, "src/doc.py", "x = 1  # old\n");
@@ -29,6 +39,7 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
   await write(directory, "unsafe.txt", "<img src=x onerror=alert(1)>\n");
   await write(directory, "new.bin", Buffer.from([0, 1, 2]));
   const repository = await DiffRepository.open(directory);
+  progress("starting server");
   const server = createServer((request, response) => {
     void (async () => {
       if (request.url === "/") {
@@ -43,6 +54,9 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
             "local",
           ),
         );
+      } else if (request.url === "/pending") {
+        response.writeHead(200, { "Content-Type": "text/html" });
+        response.write("pending");
       } else if (
         ["/app.js", "/diff.js", "/app.css"].includes(request.url ?? "")
       ) {
@@ -62,17 +76,27 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(
-    () =>
-      new Promise<void>((resolve, reject) =>
+  const resources: { browser?: Browser } = {};
+  t.after(async () => {
+    try {
+      progress("closing browser");
+      await resources.browser?.close();
+      progress("browser closed");
+    } finally {
+      progress("closing server");
+      await new Promise<void>((resolve, reject) =>
         server.close((error) => (error ? reject(error) : resolve())),
-      ),
-  );
+      );
+      progress("server closed");
+    }
+  });
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const origin = `http://127.0.0.1:${address.port}`;
+  progress("launching browser");
   const browser = await chromium.launch({ headless: true });
-  t.after(() => browser.close());
+  resources.browser = browser;
+  progress("creating page");
   const page = await browser.newPage({
     viewport: { width: 1400, height: 900 },
   });
@@ -141,7 +165,9 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
       }),
     });
   });
+  progress("loading page");
   await page.goto(origin);
+  progress("testing highlights and search");
   await page.locator('#tree button[data-path="src/code.txt"]').click();
   await page.waitForFunction(
     () => document.querySelectorAll("#new .line").length === 242,
@@ -268,6 +294,7 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
     0,
   );
   await page.locator("#new").evaluate((element) => (element.scrollTop = 0));
+  progress("testing navigation and scrolling");
   await page.locator("#next").click();
   assert.equal(
     await page.locator("#file-status").textContent(),
@@ -367,6 +394,7 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
     240,
   );
   await page.locator("#new .sensitive.reserved").click();
+  progress("testing notes");
   assert.match(
     (await page.locator("#secret-info").textContent())!,
     /Possible IP address10\.0\.0\.1! This is a private network address/,
@@ -442,6 +470,7 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
   );
   assert.deepEqual(opened, ["src/code.txt"]);
   await page.locator("#filter").fill("unsafe");
+  progress("testing filtering and search expressions");
   assert.equal(await page.locator("#tree button").count(), 1);
   await page.locator("#filter").press("Enter");
   await page.waitForFunction(
@@ -504,6 +533,7 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
   );
   assert.equal(await page.locator("#added-marks").getAttribute("d"), "");
   await page.locator("#mode").selectOption("main");
+  progress("testing mode switching and errors");
   await page.locator('#tree button[data-path="branch.txt"]').waitFor();
   assert.match((await page.locator("#old-label").textContent())!, /merge-base/);
   await page.locator("#mode").selectOption("local");
@@ -515,4 +545,9 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
   await page.locator("#error").waitFor({ state: "visible" });
   assert.match((await page.locator("#error").textContent())!, /UTF-8/);
   assert.deepEqual(errors, []);
+
+  const pendingPage = await browser.newPage();
+  progress("testing pending connection");
+  await pendingPage.goto(`${origin}/pending`, { waitUntil: "commit" });
+  progress("test body complete");
 });

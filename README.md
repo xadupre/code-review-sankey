@@ -7,6 +7,9 @@ file tree, inline highlights, Sankey links, and a clickable change overview.
 
 ## Install
 
+Download the `.vsix` file from a [GitHub release](https://github.com/xadupre/code-review-sankey/releases)
+and install it with `code --install-extension path/to/package.vsix`.
+
 Run `./install.sh` to build the extension package and install it with
 `code --install-extension`, then reload VS Code windows. Requires Node.js 22+,
 npm, and the VS Code `code` command.
@@ -100,3 +103,11 @@ code --install-extension code-review-sankey-0.1.0.vsix
 
 Tests use temporary Git repositories and Chromium. Install Chromium for browser
 tests with `npx playwright install chromium`.
+
+## Releases
+
+See [CHANGELOG.md](CHANGELOG.md) for notable changes. Before releasing, update
+the changelog and the version in `package.json` and `package-lock.json`.
+Publish a GitHub release for the corresponding Git tag; the release workflow
+builds the extension from that tag and attaches the `.vsix` package to the
+release, including prereleases. It does not publish to the VS Code Marketplace.

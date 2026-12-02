@@ -10,6 +10,7 @@ permissions:
 jobs:
   checks:
     name: Checks (${{ matrix.os }})
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -24,6 +25,14 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm test
+        timeout-minutes: 5
+        env:
+          WEBVIEW_TEST_DIAGNOSTICS: ${{ runner.temp }}/webview-test.log
+      - name: Show webview test progress
+        if: always()
+        env:
+          WEBVIEW_TEST_DIAGNOSTICS: ${{ runner.temp }}/webview-test.log
+        run: node -e "const fs = require('node:fs'); const p = process.env.WEBVIEW_TEST_DIAGNOSTICS; if (fs.existsSync(p)) console.log(fs.readFileSync(p, 'utf8')); else console.log('No webview test progress recorded');"
       - run: npm run lint
       - run: npm run format:check
       - run: npm run package
