@@ -10,6 +10,7 @@ permissions:
 jobs:
   checks:
     name: Checks (${{ matrix.os }})
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:

@@ -10,6 +10,7 @@ permissions:
 jobs:
   package:
     name: Build and upload VSIX
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     permissions:
       contents: write
