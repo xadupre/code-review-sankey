@@ -3,7 +3,7 @@ import { readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { test } from "node:test";
-import { chromium } from "playwright";
+import { chromium, type Browser } from "playwright";
 import { DiffRepository } from "../src/git";
 import { renderHtml } from "../src/render";
 import { compileSearchExpressions } from "../src/search-expressions";
@@ -43,6 +43,9 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
             "local",
           ),
         );
+      } else if (request.url === "/pending") {
+        response.writeHead(200, { "Content-Type": "text/html" });
+        response.write("pending");
       } else if (
         ["/app.js", "/diff.js", "/app.css"].includes(request.url ?? "")
       ) {
@@ -62,17 +65,21 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(
-    () =>
-      new Promise<void>((resolve, reject) =>
+  const resources: { browser?: Browser } = {};
+  t.after(async () => {
+    try {
+      await resources.browser?.close();
+    } finally {
+      await new Promise<void>((resolve, reject) =>
         server.close((error) => (error ? reject(error) : resolve())),
-      ),
-  );
+      );
+    }
+  });
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const origin = `http://127.0.0.1:${address.port}`;
   const browser = await chromium.launch({ headless: true });
-  t.after(() => browser.close());
+  resources.browser = browser;
   const page = await browser.newPage({
     viewport: { width: 1400, height: 900 },
   });
@@ -515,4 +522,7 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
   await page.locator("#error").waitFor({ state: "visible" });
   assert.match((await page.locator("#error").textContent())!, /UTF-8/);
   assert.deepEqual(errors, []);
+
+  const pendingPage = await browser.newPage();
+  await pendingPage.goto(`${origin}/pending`, { waitUntil: "commit" });
 });
