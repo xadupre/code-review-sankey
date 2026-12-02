@@ -98,7 +98,7 @@ also applies to custom searches. Avoid expensive regexes on large diffs.
 npm test
 npm run lint
 npm run package
-code --install-extension code-review-sankey-0.1.0.vsix
+code --install-extension code-review-sankey-0.1.1.vsix
 ```
 
 Tests use temporary Git repositories and Chromium. Install Chromium for browser
