@@ -2,7 +2,7 @@
 
 All notable changes to Code Review Sankey are documented here.
 
-## [Unreleased]
+## [0.1.1]
 
 ### Added
 

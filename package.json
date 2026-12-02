@@ -2,7 +2,7 @@
   "name": "code-review-sankey",
   "displayName": "Code Review Sankey",
   "description": "Review directory changes with side-by-side code, Sankey links and a change overview.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "xadupre",
   "license": "MIT",
   "repository": {
