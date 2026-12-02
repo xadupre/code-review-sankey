@@ -18,10 +18,31 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
   };
   progress("creating repository");
   const directory = await createRepository();
+  const resources: {
+    browser?: Browser;
+    server?: ReturnType<typeof createServer>;
+  } = {};
   t.after(async () => {
-    progress("removing repository");
-    await rm(directory, { recursive: true, force: true });
-    progress("repository removed");
+    try {
+      try {
+        progress("closing browser");
+        await resources.browser?.close();
+        progress("browser closed");
+      } finally {
+        progress("closing server");
+        const server = resources.server;
+        if (server) {
+          await new Promise<void>((resolve, reject) =>
+            server.close((error) => (error ? reject(error) : resolve())),
+          );
+        }
+        progress("server closed");
+      }
+    } finally {
+      progress("removing repository");
+      await rm(directory, { recursive: true, force: true });
+      progress("repository removed");
+    }
   });
   const lines = Array.from({ length: 240 }, (_, index) => `line ${index + 1}`);
   await write(directory, "src/code.txt", `${lines.join("\n")}\n`);
@@ -84,20 +105,7 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const resources: { browser?: Browser } = {};
-  t.after(async () => {
-    try {
-      progress("closing browser");
-      await resources.browser?.close();
-      progress("browser closed");
-    } finally {
-      progress("closing server");
-      await new Promise<void>((resolve, reject) =>
-        server.close((error) => (error ? reject(error) : resolve())),
-      );
-      progress("server closed");
-    }
-  });
+  resources.server = server;
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const origin = `http://127.0.0.1:${address.port}`;
