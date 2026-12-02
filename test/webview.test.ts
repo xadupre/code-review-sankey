@@ -18,10 +18,31 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
   };
   progress("creating repository");
   const directory = await createRepository();
+  const resources: {
+    browser?: Browser;
+    server?: ReturnType<typeof createServer>;
+  } = {};
   t.after(async () => {
-    progress("removing repository");
-    await rm(directory, { recursive: true, force: true });
-    progress("repository removed");
+    try {
+      try {
+        progress("closing browser");
+        await resources.browser?.close();
+        progress("browser closed");
+      } finally {
+        progress("closing server");
+        const server = resources.server;
+        if (server) {
+          await new Promise<void>((resolve, reject) =>
+            server.close((error) => (error ? reject(error) : resolve())),
+          );
+        }
+        progress("server closed");
+      }
+    } finally {
+      progress("removing repository");
+      await rm(directory, { recursive: true, force: true });
+      progress("repository removed");
+    }
   });
   const lines = Array.from({ length: 240 }, (_, index) => `line ${index + 1}`);
   await write(directory, "src/code.txt", `${lines.join("\n")}\n`);
@@ -42,6 +63,18 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
   progress("starting server");
   const server = createServer((request, response) => {
     void (async () => {
+      let asset: { name: string; contentType: string } | undefined;
+      switch (request.url) {
+        case "/app.js":
+          asset = { name: "app.js", contentType: "text/javascript" };
+          break;
+        case "/diff.js":
+          asset = { name: "diff.js", contentType: "text/javascript" };
+          break;
+        case "/app.css":
+          asset = { name: "app.css", contentType: "text/css" };
+          break;
+      }
       if (request.url === "/") {
         response.setHeader("Content-Type", "text/html");
         response.end(
@@ -57,15 +90,11 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
       } else if (request.url === "/pending") {
         response.writeHead(200, { "Content-Type": "text/html" });
         response.write("pending");
-      } else if (
-        ["/app.js", "/diff.js", "/app.css"].includes(request.url ?? "")
-      ) {
-        const name = request.url!.slice(1);
-        response.setHeader(
-          "Content-Type",
-          name.endsWith(".css") ? "text/css" : "text/javascript",
+      } else if (asset) {
+        response.setHeader("Content-Type", asset.contentType);
+        response.end(
+          await readFile(path.join(process.cwd(), "media", asset.name)),
         );
-        response.end(await readFile(path.join(process.cwd(), "media", name)));
       } else {
         response.writeHead(404);
         response.end();
@@ -76,23 +105,26 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const resources: { browser?: Browser } = {};
-  t.after(async () => {
-    try {
-      progress("closing browser");
-      await resources.browser?.close();
-      progress("browser closed");
-    } finally {
-      progress("closing server");
-      await new Promise<void>((resolve, reject) =>
-        server.close((error) => (error ? reject(error) : resolve())),
-      );
-      progress("server closed");
-    }
-  });
+  resources.server = server;
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const origin = `http://127.0.0.1:${address.port}`;
+  for (const [name, contentType] of [
+    ["app.js", "text/javascript"],
+    ["diff.js", "text/javascript"],
+    ["app.css", "text/css"],
+  ] as const) {
+    const response = await fetch(`${origin}/${name}`);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), contentType);
+    assert.equal(
+      await response.text(),
+      await readFile(path.join(process.cwd(), "media", name), "utf8"),
+    );
+  }
+  for (const url of ["/package.json", "/%2e%2e%2fpackage.json"]) {
+    assert.equal((await fetch(`${origin}${url}`)).status, 404);
+  }
   progress("launching browser");
   const browser = await chromium.launch({ headless: true });
   resources.browser = browser;
