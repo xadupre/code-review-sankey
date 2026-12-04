@@ -7,6 +7,7 @@ All notable changes to Code Review Sankey are documented here.
 ### Added
 
 - Build and attach a VSIX package automatically when a GitHub release is published.
+- Add an icon for the VS Code extension.
 
 ## [0.1.0]
 
