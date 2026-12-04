@@ -1,5 +1,7 @@
 # Code Review Sankey
 
+<img src="media/icon.png" alt="Code Review Sankey icon" width="96">
+
 A VS Code extension for reviewing Git directory changes side by side, with a
 file tree, inline highlights, Sankey links, and a clickable change overview.
 
