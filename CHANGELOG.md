@@ -6,8 +6,15 @@ All notable changes to Code Review Sankey are documented here.
 
 ### Added
 
+- Open public or private GitHub pull requests from the Command Palette. Paste a PR URL without a local checkout, or select a recent open PR or enter its number from a workspace with a GitHub remote.
+- Review GitHub patch excerpts side by side with original line numbers. Click inline markers to read review discussions and their replies without leaving VS Code.
 - Build and attach a VSIX package automatically when a GitHub release is published.
-- Add an icon for the VS Code extension.
+- Add an icon for the VS Code extension and show it in the README.
+
+### Fixed
+
+- Update the VSIX packaging dependency to address a security advisory.
+- Harden path handling in the webview test server and fix test shutdown on Windows.
 
 ## [0.1.0]
 
