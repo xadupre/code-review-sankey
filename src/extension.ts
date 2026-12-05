@@ -276,6 +276,30 @@ async function promptPullRequestUrl(): Promise<PullRequest | undefined> {
   return url === undefined ? undefined : parsePullRequestUrl(url);
 }
 
+async function signInForGitHubError(
+  error: unknown,
+  token: string | undefined,
+): Promise<string> {
+  if (
+    token ||
+    !(error instanceof GitHubRequestError) ||
+    ![403, 404, 429].includes(error.status)
+  )
+    throw error;
+  const signIn = "Sign in to GitHub";
+  if (
+    (await vscode.window.showInformationMessage(
+      "Sign in to try opening a private pull request or if GitHub's public API limit was reached.",
+      signIn,
+    )) !== signIn
+  )
+    throw error;
+  const session = await vscode.authentication.getSession("github", ["repo"], {
+    createIfNone: true,
+  });
+  return session.accessToken;
+}
+
 async function openGitHub(context: vscode.ExtensionContext): Promise<void> {
   const repository = await workspaceGitHubRepository();
   const pr = repository
@@ -284,33 +308,25 @@ async function openGitHub(context: vscode.ExtensionContext): Promise<void> {
   if (!pr) return;
   let token: string | undefined;
   openPanel(context, "github", `${pr.repository}#${pr.number}`, async () => {
+    let pullRequest: Awaited<ReturnType<typeof loadPullRequest>>;
     try {
-      return await loadPullRequest(pr, token);
+      pullRequest = await loadPullRequest(pr, token);
     } catch (error) {
-      if (
-        token ||
-        !(error instanceof GitHubRequestError) ||
-        ![403, 404, 429].includes(error.status)
-      )
-        throw error;
-      const signIn = "Sign in to GitHub";
-      if (
-        (await vscode.window.showInformationMessage(
-          "Sign in to try opening a private pull request or if GitHub's public API limit was reached.",
-          signIn,
-        )) !== signIn
-      )
-        throw error;
-      const session = await vscode.authentication.getSession(
-        "github",
-        ["repo"],
-        {
-          createIfNone: true,
-        },
-      );
-      token = session.accessToken;
-      return loadPullRequest(pr, token);
+      token = await signInForGitHubError(error, token);
+      pullRequest = await loadPullRequest(pr, token);
     }
+    return {
+      snapshot: pullRequest.snapshot,
+      async loadFile(name) {
+        try {
+          return await pullRequest.loadFile(name);
+        } catch (error) {
+          token = await signInForGitHubError(error, token);
+          pullRequest = await loadPullRequest(pr, token);
+          return pullRequest.loadFile(name);
+        }
+      },
+    };
   });
 }
 

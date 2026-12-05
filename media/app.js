@@ -484,6 +484,7 @@ byId("find-open").addEventListener("click", openFind);
 window.addEventListener(
   "keydown",
   (event) => {
+    if (discussion.open) return;
     if (
       (event.ctrlKey || event.metaKey) &&
       !event.altKey &&
