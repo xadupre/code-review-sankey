@@ -23,7 +23,7 @@ test("loads paginated files and discussions with true hunk line numbers", async 
   const file = {
     filename: "file.txt",
     status: "modified",
-    patch: "@@ -11 +11 @@\n-old\n+new\n@@ -40 +40,2 @@\n context\n+extra",
+    changes: 3,
   };
   const baseComment = {
     path: file.filename,
@@ -34,17 +34,26 @@ test("loads paginated files and discussions with true hunk line numbers", async 
   const result = await loadPullRequest(pr, undefined, async (input) => {
     const url = new URL(String(input));
     assert.equal(url.origin, "https://api.github.com");
-    assert.equal(url.searchParams.get("per_page"), "100");
-    const route = `${url.pathname}?${url.searchParams.get("page")}`;
+    const route = `${url.pathname}?${url.searchParams.get("page")}:${url.searchParams.get("per_page")}`;
     endpoints.push(route);
     switch (route) {
-      case "/repos/owner/repo/pulls/9/files?1":
+      case "/repos/owner/repo/pulls/9/files?1:100":
         return Response.json([file], {
           headers: { Link: '<https://api.github.com/>; rel="next"' },
         });
-      case "/repos/owner/repo/pulls/9/files?2":
-        return Response.json([{ filename: "asset.bin", status: "added" }]);
-      case "/repos/owner/repo/pulls/9/comments?1":
+      case "/repos/owner/repo/pulls/9/files?2:100":
+        return Response.json([
+          { filename: "asset.bin", status: "added", changes: 0 },
+        ]);
+      case "/repos/owner/repo/pulls/9/files?1:10":
+        return Response.json([
+          {
+            ...file,
+            patch:
+              "@@ -11 +11 @@\n-old\n+new\n@@ -40 +40,2 @@\n context\n+extra",
+          },
+        ]);
+      case "/repos/owner/repo/pulls/9/comments?1:100":
         return Response.json([
           { ...baseComment, id: 2, in_reply_to_id: 1, body: "Reply" },
           { ...baseComment, id: 1, side: "RIGHT", line: 41 },
@@ -68,7 +77,7 @@ test("loads paginated files and discussions with true hunk line numbers", async 
     { path: "file.txt", status: "M" },
     { path: "asset.bin", status: "A" },
   ]);
-  const diff = result.loadFile("file.txt");
+  const diff = await result.loadFile("file.txt");
   assert.deepEqual(diff.oldNumbers, [11, 40]);
   assert.deepEqual(diff.newNumbers, [11, 40, 41]);
   assert.deepEqual(diff.changes, [
@@ -90,5 +99,9 @@ test("loads paginated files and discussions with true hunk line numbers", async 
       comments: [{ author: "reviewer", body: "Check this" }],
     },
   ]);
-  assert.match(result.loadFile("asset.bin").unavailable!, /did not provide/);
+  assert.match(
+    (await result.loadFile("asset.bin")).unavailable!,
+    /did not provide/,
+  );
+  assert.equal(endpoints.length, 4);
 });

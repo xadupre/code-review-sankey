@@ -198,7 +198,7 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
           };
         } else if (message.type === "file") {
           const file = pullRequest
-            ? pullRequest.loadFile(message.path)
+            ? await pullRequest.loadFile(message.path)
             : await repository.loadFile(snapshot, message.path);
           response = { type: "file", requestId: message.requestId, file };
         } else if (message.type === "expressions") {
@@ -627,6 +627,22 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
   const row = page.locator('#new .line[data-line="30"]');
   assert.equal(await row.locator(".line-code").textContent(), "after");
   assert.equal((await marker.boundingBox())?.y, (await row.boundingBox())?.y);
+  const split = page.locator("#split");
+  await split.evaluate((element) => {
+    element.style.flex = "none";
+    element.style.height = "14px";
+  });
+  await page.locator("#divider").focus();
+  await page.keyboard.press("Tab");
+  assert.equal(
+    await marker.evaluate((element) => element === document.activeElement),
+    true,
+  );
+  assert.equal((await marker.boundingBox())?.y, (await row.boundingBox())?.y);
+  await split.evaluate((element) => {
+    element.style.removeProperty("flex");
+    element.style.removeProperty("height");
+  });
   await marker.click();
   const dialog = page.getByRole("dialog", {
     name: "review.txt — Head line 30",

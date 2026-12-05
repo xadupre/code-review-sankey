@@ -379,7 +379,7 @@ mark {
 #divider {
   position: relative;
   min-height: 0;
-  overflow: hidden;
+  overflow: clip;
   border-inline: 1px solid var(--border);
 }
 

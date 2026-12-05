@@ -9,6 +9,7 @@ interface PullRequest {
 interface GitHubFile {
   filename: string;
   status: string;
+  changes: number;
   patch?: string;
 }
 
@@ -56,18 +57,29 @@ export async function loadPullRequest(
     "X-GitHub-Api-Version": "2022-11-28",
     ...(token ? { Authorization: "Bearer " + token } : {}),
   };
+  async function getPage<T>(
+    resource: "files" | "comments",
+    page: number,
+    size: number,
+  ) {
+    const response = await request(
+      `${endpoint}/${resource}?per_page=${size}&page=${page}`,
+      { headers, redirect: "error", signal: AbortSignal.timeout(30_000) },
+    );
+    if (!response.ok) throw new GitHubRequestError(response.status);
+    const data: unknown = await response.json();
+    if (!Array.isArray(data)) throw new Error("Invalid GitHub API response.");
+    return {
+      data: data as T[],
+      next: response.headers.get("link")?.includes('rel="next"'),
+    };
+  }
   async function list<T>(resource: "files" | "comments"): Promise<T[]> {
     const items: T[] = [];
     for (let page = 1; page <= 30; page++) {
-      const response = await request(
-        `${endpoint}/${resource}?per_page=100&page=${page}`,
-        { headers, redirect: "error", signal: AbortSignal.timeout(30_000) },
-      );
-      if (!response.ok) throw new GitHubRequestError(response.status);
-      const data = await response.json();
-      if (!Array.isArray(data)) throw new Error("Invalid GitHub API response.");
+      const { data, next } = await getPage<T>(resource, page, 100);
       items.push(...data);
-      if (!response.headers.get("link")?.includes('rel="next"')) return items;
+      if (!next) return items;
     }
     throw new Error(`This pull request has too many ${resource} to display.`);
   }
@@ -75,8 +87,11 @@ export async function loadPullRequest(
     list<GitHubFile>("files"),
     list<GitHubComment>("comments"),
   ]);
-  const entries = new Map<string, { entry: DiffEntry; source: GitHubFile }>();
-  for (const source of files) {
+  const entries = new Map<
+    string,
+    { entry: DiffEntry; source: GitHubFile; index: number }
+  >();
+  for (const [index, source] of files.entries()) {
     const status =
       source.status === "added" || source.status === "copied"
         ? "A"
@@ -84,7 +99,7 @@ export async function loadPullRequest(
           ? "D"
           : "M";
     const entry: DiffEntry = { path: source.filename, status };
-    entries.set(entry.path, { entry, source });
+    entries.set(entry.path, { entry, source, index });
   }
   const snapshot: GitHubSnapshot = {
     mode: "github",
@@ -126,19 +141,29 @@ export async function loadPullRequest(
 
   return {
     snapshot,
-    loadFile(name: string) {
+    async loadFile(name: string) {
       const match = entries.get(name);
       if (!match) throw new Error("File is not part of this pull request.");
-      const { entry, source } = match;
-      if (!source.patch)
+      const { entry, source, index } = match;
+      let patch = source.patch;
+      if (!patch && source.changes > 0) {
+        // GitHub may omit text patches when the response page is too large.
+        const { data } = await getPage<GitHubFile>(
+          "files",
+          Math.floor(index / 10) + 1,
+          10,
+        );
+        patch = data.find((file) => file.filename === name)?.patch;
+      }
+      if (!patch)
         return {
           ...emptyFile(entry),
           unavailable:
             "GitHub did not provide a text patch (binary, too large, or no text changes).",
         };
-      if (Buffer.byteLength(source.patch) > MAX_BYTES)
+      if (Buffer.byteLength(patch) > MAX_BYTES)
         throw new Error("File patch too large to display (maximum 4 MiB).");
-      const file = parsePatch(entry, source.patch, true);
+      const file = parsePatch(entry, patch, true);
       const oldLines = new Set(file.oldNumbers);
       const newLines = new Set(file.newNumbers);
       file.discussions = (byPath.get(name) ?? []).filter(({ side, line }) =>
