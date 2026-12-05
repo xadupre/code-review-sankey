@@ -1,4 +1,4 @@
-export type DiffMode = "local" | "main";
+export type DiffMode = "local" | "main" | "github";
 
 export interface DiffEntry {
   path: string;
@@ -32,14 +32,31 @@ export interface DiffFile extends DiffEntry {
   newNoFinalNewline: boolean;
   oldSensitive?: SensitiveLine[];
   newSensitive?: SensitiveLine[];
+  oldNumbers?: number[];
+  newNumbers?: number[];
+  unavailable?: string;
+  discussions?: ReviewDiscussion[];
 }
 
-export interface DiffSnapshot {
-  mode: DiffMode;
-  root: string;
+export interface ReviewDiscussion {
+  side: "old" | "new";
+  line: number;
+  comments: { author: string; body: string }[];
+}
+
+interface Snapshot {
+  baseLabel: string;
   directory: string;
+  files: DiffEntry[];
+}
+
+export interface DiffSnapshot extends Snapshot {
+  mode: Exclude<DiffMode, "github">;
+  root: string;
   base: string;
   head: string | null;
-  baseLabel: string;
-  files: DiffEntry[];
+}
+
+export interface GitHubSnapshot extends Snapshot {
+  mode: "github";
 }

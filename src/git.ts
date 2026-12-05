@@ -17,13 +17,7 @@ import {
 } from "./patch";
 import { findSensitive } from "./sensitive";
 import type { SensitivePattern } from "./sensitive-patterns";
-import type {
-  DiffEntry,
-  DiffFile,
-  DiffMode,
-  DiffSnapshot,
-  SensitiveLine,
-} from "./types";
+import type { DiffEntry, DiffFile, DiffSnapshot, SensitiveLine } from "./types";
 
 const COMMENT_MAX_BYTES = 1024 * 1024;
 const COMMENT_BUDGET = 12 * 1024 * 1024;
@@ -130,6 +124,25 @@ export class DiffRepository {
       .split(path.sep)
       .join("/");
     return new DiffRepository(canonicalRoot, resolved, scope || ".");
+  }
+
+  async remoteUrls(): Promise<string[]> {
+    const names = (await this.git(["remote"]))
+      .toString("utf8")
+      .trim()
+      .split(/\r?\n/)
+      .filter(Boolean);
+    const ordered = [
+      ...names.filter((name) => name === "origin"),
+      ...names.filter((name) => name !== "origin"),
+    ];
+    return Promise.all(
+      ordered.map(async (name) =>
+        (await this.git(["remote", "get-url", "--", name]))
+          .toString("utf8")
+          .trim(),
+      ),
+    );
   }
 
   private git(
@@ -245,7 +258,7 @@ export class DiffRepository {
     return entries.sort((a, b) => a.path.localeCompare(b.path));
   }
 
-  async snapshot(mode: DiffMode): Promise<DiffSnapshot> {
+  async snapshot(mode: DiffSnapshot["mode"]): Promise<DiffSnapshot> {
     const head = await this.revision("HEAD");
     let base: string;
     let baseLabel: string;

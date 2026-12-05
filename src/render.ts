@@ -35,12 +35,16 @@ export function renderHtml(resources: Resources, mode: DiffMode): string {
   <header class="toolbar">
     <strong>Code Review Sankey</strong>
     <label for="mode">Compare</label>
-    <select id="mode">
-      <option value="local">Local changes vs HEAD</option>
-      <option value="main">Changes since main (including local)</option>
+    <select id="mode"${mode === "github" ? " disabled" : ""}>
+      ${
+        mode === "github"
+          ? '<option value="github">GitHub pull request</option>'
+          : `<option value="local">Local changes vs HEAD</option>
+      <option value="main">Changes since main (including local)</option>`
+      }
     </select>
     <button id="refresh" type="button">Refresh</button>
-    <button id="expressions" type="button">Search expressions...</button>
+    <button id="expressions" type="button"${mode === "github" ? " hidden" : ""}>Search expressions...</button>
     <button id="previous" type="button" disabled>Previous change</button>
     <button id="next" type="button" disabled>Next change</button>
     <label><input id="sync" type="checkbox" checked> Sync scrolling</label>
@@ -48,6 +52,11 @@ export function renderHtml(resources: Resources, mode: DiffMode): string {
   <p id="status" role="status">Loading directory diff...</p>
   <p id="error" role="alert" hidden></p>
   <div id="secret-info" role="dialog" aria-label="Sensitive value" hidden></div>
+  <dialog id="discussion" aria-labelledby="discussion-title">
+    <h2 id="discussion-title"></h2>
+    <div id="discussion-comments"></div>
+    <button id="discussion-close" type="button" autofocus>Close</button>
+  </dialog>
   <main id="layout">
     <aside id="sidebar" aria-label="Changed files">
       <label class="filter-label" for="filter">Files <span id="file-count"></span></label>
@@ -66,16 +75,16 @@ export function renderHtml(resources: Resources, mode: DiffMode): string {
           <button id="find-close" type="button" title="Close (Escape)" aria-label="Close find">✕</button>
         </div>
         <button id="find-open" type="button" title="Find in file (Ctrl+F)">Find</button>
-        <button id="open" type="button" disabled>Open file in editor</button>
+        <button id="open" type="button" disabled${mode === "github" ? " hidden" : ""}>Open file in editor</button>
       </div>
       <p id="file-status" role="status"></p>
-      <div id="side-labels"><span id="old-label">HEAD</span><span>Working tree</span></div>
+      <div id="side-labels"><span id="old-label">HEAD</span><span>${mode === "github" ? "Pull request head" : "Working tree"}</span></div>
       <div id="split">
         <div id="old" class="code" tabindex="0" aria-label="Base file"></div>
         <div id="divider" class="divider" role="separator" aria-label="Resize diff sides" aria-orientation="vertical" aria-valuemin="15" aria-valuemax="85" aria-valuenow="50" tabindex="0">
           <svg id="links" aria-hidden="true" preserveAspectRatio="none"></svg>
         </div>
-        <div id="new" class="code" tabindex="0" aria-label="Working tree file"></div>
+        <div id="new" class="code" tabindex="0" aria-label="${mode === "github" ? "Pull request head" : "Working tree file"}"></div>
         <div id="overview" role="slider" aria-label="File change overview" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-disabled="true" tabindex="-1" title="Removed lines on the left, added lines on the right. Click or use arrow keys to scroll.">
           <svg id="overview-marks" viewBox="0 0 2 10000" preserveAspectRatio="none" aria-hidden="true"><path id="removed-marks"></path><path id="added-marks"></path><path id="removed-comment-marks" class="comment-marks"></path><path id="added-comment-marks" class="comment-marks"></path><path id="old-sensitive-marks" class="sensitive-marks"></path><path id="new-sensitive-marks" class="sensitive-marks"></path></svg>
           <span id="old-window" class="viewport" hidden></span>

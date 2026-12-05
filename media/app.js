@@ -8,12 +8,16 @@ const newPane = byId("new");
 const tree = byId("tree");
 const overview = byId("overview");
 const mode = byId("mode");
+const github = document.body.dataset.mode === "github";
+const newSideLabel = github ? "pull request head" : "working tree";
+const discussion = byId("discussion");
+let markers = [];
 const saved = vscode.getState();
 const notes = byId("notes");
 const notesText = byId("notes-text");
 notesText.value = saved?.notes ?? "";
 notes.hidden = !notesText.value;
-mode.value = saved?.mode ?? document.body.dataset.mode;
+mode.value = github ? "github" : (saved?.mode ?? document.body.dataset.mode);
 byId("filter").value = saved?.filter ?? "";
 let snapshot;
 let file;
@@ -50,6 +54,7 @@ function persist() {
 
 function clearFile() {
   file = undefined;
+  clearDiscussions();
   changeIndex = -1;
   expectedOld = expectedNew = undefined;
   oldPane.replaceChildren();
@@ -152,7 +157,7 @@ function renderTree() {
     button.dataset.vscodeContext = JSON.stringify({
       webviewSection: "file",
       filePath: entry.path,
-      fileOpenable: entry.status !== "D" && entry.status !== "T",
+      fileOpenable: !github && entry.status !== "D" && entry.status !== "T",
       preventDefaultContextMenuItems: true,
     });
     button.setAttribute("aria-current", String(entry.path === selected));
@@ -258,11 +263,11 @@ function renderFile(result, keepView = false) {
     lines.forEach((text, index) => {
       const row = document.createElement("div");
       row.className = `line${changed.has(index) ? ` ${className}` : ""}`;
-      row.dataset.line = String(index + 1);
+      row.dataset.line = String(file[`${side}Numbers`]?.[index] ?? index + 1);
       if (changed.has(index)) row.dataset.change = String(changed.get(index));
       const number = document.createElement("span");
       number.className = "line-number";
-      number.textContent = String(index + 1);
+      number.textContent = row.dataset.line;
       const code = document.createElement("span");
       code.className = "line-code";
       const range = ranges.get(index);
@@ -277,21 +282,28 @@ function renderFile(result, keepView = false) {
   };
   renderSide(oldPane, file.oldLines, oldChanged, oldRanges, "removed", "old");
   renderSide(newPane, file.newLines, newChanged, newRanges, "added", "new");
+  renderDiscussions();
   byId("filename").textContent = file.path;
-  byId("open").disabled = file.status === "D" || file.status === "T";
-  byId("file-status").textContent = file.binary
-    ? "Binary file: text comparison is unavailable."
-    : [
-        `${file.changes.length} changed block(s)`,
-        file.commentOnly ? "Only comments changed" : "",
-        file.oldNoFinalNewline ? "Base has no final newline" : "",
-        file.newNoFinalNewline ? "Working tree has no final newline" : "",
-        !file.changes.length
-          ? "No text changes (empty file or metadata only)."
-          : "",
-      ]
-        .filter(Boolean)
-        .join(" · ");
+  byId("open").disabled = github || file.status === "D" || file.status === "T";
+  byId("file-status").textContent =
+    file.unavailable ??
+    (file.binary
+      ? "Binary file: text comparison is unavailable."
+      : [
+          `${file.changes.length} changed block(s)`,
+          file.commentOnly ? "Only comments changed" : "",
+          file.oldNoFinalNewline ? "Base has no final newline" : "",
+          file.newNoFinalNewline
+            ? github
+              ? "Head has no final newline"
+              : "Working tree has no final newline"
+            : "",
+          !file.changes.length
+            ? "No text changes (empty file or metadata only)."
+            : "",
+        ]
+          .filter(Boolean)
+          .join(" · "));
   expectedOld = expectedNew = undefined;
   const direction = pendingDirection;
   pendingDirection = undefined;
@@ -427,7 +439,7 @@ function showMatch(index) {
   findBox.classList.remove("no-match");
   findCount.textContent = `${findIndex + 1} of ${findMatches.length}${
     findMatches.length >= MAX_FIND ? "+" : ""
-  } (${match.pane === oldPane ? "base" : "working tree"} line ${match.line + 1})`;
+  } (${match.pane === oldPane ? "base" : newSideLabel} line ${row.dataset.line})`;
   const pane = match.pane;
   pane.scrollTop = Math.max(
     0,
@@ -472,6 +484,7 @@ byId("find-open").addEventListener("click", openFind);
 window.addEventListener(
   "keydown",
   (event) => {
+    if (discussion.open) return;
     if (
       (event.ctrlKey || event.metaKey) &&
       !event.altKey &&
@@ -494,13 +507,15 @@ function goToLine(line, fromOld) {
   const row = pane.querySelector(`.line[data-line="${line}"]`);
   if (!row) {
     byId("file-status").textContent =
-      `Line ${line} is not in the ${fromOld ? "base" : "working tree"} version.`;
+      `Line ${line} is not shown on the ${fromOld ? "base" : newSideLabel} side.`;
     return;
   }
   for (const marked of document.querySelectorAll(".line.goto"))
     marked.classList.remove("goto");
   row.classList.add("goto");
-  pane.scrollTop = Math.max(0, (line - 4) * lineHeight);
+  const top =
+    row.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+  pane.scrollTop += top - pane.clientTop - 3 * lineHeight;
 }
 
 function updateNavigation() {
@@ -585,6 +600,13 @@ function draw() {
   const links = byId("links");
   links.replaceChildren();
   const height = byId("split").clientHeight;
+  for (const { button, pane, index } of markers) {
+    const top = pane.clientTop + index * lineHeight - pane.scrollTop;
+    button.hidden =
+      top + lineHeight <= pane.clientTop ||
+      top >= pane.clientTop + pane.clientHeight;
+    button.style.top = `${top}px`;
+  }
   links.setAttribute("viewBox", `0 0 48 ${height || 1}`);
   const enabled =
     file && !file.binary && (file.oldLines.length || file.newLines.length);
@@ -656,6 +678,62 @@ function draw() {
     links.append(link);
   }
 }
+
+function clearDiscussions() {
+  if (discussion.open) discussion.close();
+  for (const { button } of markers) button.remove();
+  markers = [];
+}
+
+function renderDiscussions() {
+  clearDiscussions();
+  if (!file.discussions?.length) return;
+  const positions = {
+    old: new Map(file.oldNumbers.map((line, index) => [line, index])),
+    new: new Map(file.newNumbers.map((line, index) => [line, index])),
+  };
+  const anchors = new Map();
+  for (const thread of file.discussions) {
+    const key = `${thread.side}:${thread.line}`;
+    if (!anchors.has(key)) anchors.set(key, []);
+    anchors.get(key).push(thread);
+  }
+  for (const threads of anchors.values()) {
+    const { side, line } = threads[0];
+    const index = positions[side].get(line);
+    if (index === undefined) continue;
+    const label = `${side === "old" ? "Base" : "Head"} line ${line}`;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.hidden = true;
+    button.className = `discussion-marker ${side}`;
+    button.title = `Review discussion: ${label}`;
+    button.setAttribute("aria-label", button.title);
+    button.setAttribute("aria-haspopup", "dialog");
+    button.textContent = "💬";
+    button.addEventListener("click", () => {
+      byId("discussion-title").textContent = `${file.path} — ${label}`;
+      const content = byId("discussion-comments");
+      content.replaceChildren();
+      for (const thread of threads) {
+        const section = document.createElement("section");
+        for (const { author, body } of thread.comments) {
+          const name = document.createElement("strong");
+          const text = document.createElement("p");
+          name.textContent = author;
+          text.textContent = body;
+          section.append(name, text);
+        }
+        content.append(section);
+      }
+      discussion.showModal();
+    });
+    byId("divider").append(button);
+    markers.push({ button, pane: side === "old" ? oldPane : newPane, index });
+  }
+}
+
+byId("discussion-close").addEventListener("click", () => discussion.close());
 
 function setHoveredChange(index) {
   if (index === hoveredChange) return;
@@ -748,7 +826,8 @@ for (const id of ["divider", "tree-divider", "notes-divider"]) {
   let pointer;
   let start;
   divider.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || event.target.closest?.(".discussion-marker"))
+      return;
     event.preventDefault();
     pointer = event.pointerId;
     start = { y: event.clientY, height: notesHeight };
@@ -783,7 +862,7 @@ for (const id of ["divider", "tree-divider", "notes-divider"]) {
         ? { ArrowUp: 1, ArrowDown: -1 }
         : { ArrowLeft: -1, ArrowRight: 1 };
     const direction = keys[event.key];
-    if (!direction) return;
+    if (!direction || event.target !== divider) return;
     event.preventDefault();
     if (id === "notes-divider") notesHeight += direction * 16;
     else if (id === "divider") ratio += direction * 0.025;
@@ -799,7 +878,7 @@ window.addEventListener("message", (event) => {
     listRequest = undefined;
     snapshot = message.snapshot;
     byId("status").textContent =
-      `${snapshot.files.length} changed file(s) in ${snapshot.directory}`;
+      `${snapshot.files.length} changed file(s) in ${snapshot.directory}${github ? " · GitHub patch excerpts" : ""}`;
     byId("old-label").textContent = snapshot.baseLabel;
     oldPane.setAttribute("aria-label", snapshot.baseLabel);
     if (!snapshot.files.some((entry) => entry.path === selected))

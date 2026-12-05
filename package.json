@@ -41,6 +41,11 @@
         "title": "Changes Since main"
       },
       {
+        "command": "codeReviewSankey.github",
+        "category": "Code Review Sankey",
+        "title": "Open GitHub Pull Request"
+      },
+      {
         "command": "codeReviewSankey.allowValue",
         "title": "Not Sensitive: Add to Allowlist",
         "category": "Code Review Sankey"
