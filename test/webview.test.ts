@@ -6,6 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { chromium, type Browser } from "playwright";
 import { DiffRepository } from "../src/git";
+import { loadPullRequest, parsePullRequestUrl } from "../src/github";
 import { renderHtml } from "../src/render";
 import { compileSearchExpressions } from "../src/search-expressions";
 import type { DiffMode, DiffSnapshot } from "../src/types";
@@ -75,7 +76,7 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
           asset = { name: "app.css", contentType: "text/css" };
           break;
       }
-      if (request.url === "/") {
+      if (request.url === "/" || request.url === "/github") {
         response.setHeader("Content-Type", "text/html");
         response.end(
           renderHtml(
@@ -84,7 +85,7 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
               style: `${origin}/app.css`,
               cspSource: origin,
             },
-            "local",
+            request.url === "/github" ? "github" : "local",
           ),
         );
       } else if (request.url === "/pending") {
@@ -138,6 +139,7 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
     if (message.type() === "error") errors.push(message.text());
   });
   let snapshot: DiffSnapshot;
+  let pullRequest: Awaited<ReturnType<typeof loadPullRequest>>;
   const opened: string[] = [];
   const copied: string[] = [];
   let expressionEdits = 0;
@@ -154,10 +156,50 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
       let response: object;
       try {
         if (message.type === "list") {
-          snapshot = await repository.snapshot(message.mode);
-          response = { type: "list", requestId: message.requestId, snapshot };
+          if (message.mode === "github") {
+            pullRequest = await loadPullRequest(
+              parsePullRequestUrl("https://github.com/owner/repo/pull/9"),
+              undefined,
+              async (input) =>
+                Response.json(
+                  new URL(String(input)).pathname.endsWith("/files")
+                    ? [
+                        {
+                          filename: "review.txt",
+                          status: "modified",
+                          patch: "@@ -30 +30 @@\n-before\n+after",
+                        },
+                        { filename: "no-patch.bin", status: "added" },
+                      ]
+                    : [
+                        {
+                          id: 1,
+                          path: "review.txt",
+                          line: 30,
+                          side: "RIGHT",
+                          user: { login: "reviewer" },
+                          body: "<img src=x onerror=alert(1)>",
+                        },
+                        {
+                          id: 2,
+                          in_reply_to_id: 1,
+                          user: { login: "author" },
+                          body: "Fixed in the next commit",
+                        },
+                      ],
+                ),
+            );
+          } else snapshot = await repository.snapshot(message.mode);
+          response = {
+            type: "list",
+            requestId: message.requestId,
+            snapshot:
+              message.mode === "github" ? pullRequest.snapshot : snapshot,
+          };
         } else if (message.type === "file") {
-          const file = await repository.loadFile(snapshot, message.path);
+          const file = pullRequest
+            ? pullRequest.loadFile(message.path)
+            : await repository.loadFile(snapshot, message.path);
           response = { type: "file", requestId: message.requestId, file };
         } else if (message.type === "expressions") {
           expressionEdits++;
@@ -576,6 +618,33 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
   await page.locator('#tree button[data-path="new.bin"]').click();
   await page.locator("#error").waitFor({ state: "visible" });
   assert.match((await page.locator("#error").textContent())!, /UTF-8/);
+
+  progress("testing GitHub PR discussions");
+  await page.goto(`${origin}/github`);
+  await page.locator('#tree button[data-path="review.txt"]').click();
+  const marker = page.locator("#divider .discussion-marker");
+  await marker.waitFor();
+  const row = page.locator('#new .line[data-line="30"]');
+  assert.equal(await row.locator(".line-code").textContent(), "after");
+  assert.equal((await marker.boundingBox())?.y, (await row.boundingBox())?.y);
+  await marker.click();
+  const dialog = page.getByRole("dialog", {
+    name: "review.txt — Head line 30",
+  });
+  await dialog.waitFor();
+  assert.deepEqual(await dialog.locator("strong").allTextContents(), [
+    "reviewer",
+    "author",
+  ]);
+  assert.deepEqual(await dialog.locator("p").allTextContents(), [
+    "<img src=x onerror=alert(1)>",
+    "Fixed in the next commit",
+  ]);
+  assert.equal(await dialog.locator("img").count(), 0);
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await page.locator('#tree button[data-path="no-patch.bin"]').click();
+  await marker.waitFor({ state: "detached" });
   assert.deepEqual(errors, []);
 
   const pendingPage = await browser.newPage();

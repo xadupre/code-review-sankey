@@ -1,12 +1,17 @@
 import * as vscode from "vscode";
 import { addToAllowlist, allowlistPath, loadAllowlist } from "./allowlist";
+import {
+  GitHubRequestError,
+  loadPullRequest,
+  parsePullRequestUrl,
+} from "./github";
 import { DiffRepository } from "./git";
 import { renderHtml } from "./render";
 import {
   compileSearchExpressions,
   type SearchExpression,
 } from "./search-expressions";
-import type { DiffMode, DiffSnapshot } from "./types";
+import type { DiffFile, DiffMode, DiffSnapshot, GitHubSnapshot } from "./types";
 
 /** Open panels, each with a function opening one of its files in an editor. */
 const panels = new Map<
@@ -120,7 +125,7 @@ async function chooseDirectory(
 
 async function openDiff(
   context: vscode.ExtensionContext,
-  mode: DiffMode,
+  mode: DiffSnapshot["mode"],
   uri?: vscode.Uri,
 ): Promise<void> {
   if (!vscode.workspace.isTrusted)
@@ -130,10 +135,94 @@ async function openDiff(
   if (directory.scheme !== "file")
     throw new Error("Virtual directories are not supported.");
   const repository = await DiffRepository.open(directory.fsPath);
+  const configure = async () => {
+    repository.expressions = configuredExpressions(directory);
+    repository.allowed = await loadAllowlist(configuredAllowlist());
+  };
+  openPanel(
+    context,
+    mode,
+    "Directory Diff",
+    async (mode) => {
+      if (mode === "github") throw new Error("Invalid directory diff mode.");
+      await configure();
+      const snapshot = await repository.snapshot(mode);
+      return {
+        snapshot,
+        async loadFile(name) {
+          await configure();
+          return repository.loadFile(snapshot, name);
+        },
+      };
+    },
+    directory,
+  );
+}
+
+async function openGitHub(context: vscode.ExtensionContext): Promise<void> {
+  const url = await vscode.window.showInputBox({
+    title: "Open GitHub Pull Request",
+    prompt: "Paste the pull request URL from github.com.",
+    ignoreFocusOut: true,
+    validateInput(input) {
+      try {
+        parsePullRequestUrl(input);
+        return undefined;
+      } catch (error) {
+        return errorMessage(error);
+      }
+    },
+  });
+  if (url === undefined) return;
+  const pr = parsePullRequestUrl(url);
+  let token: string | undefined;
+  openPanel(context, "github", `${pr.repository}#${pr.number}`, async () => {
+    try {
+      return await loadPullRequest(pr, token);
+    } catch (error) {
+      if (
+        token ||
+        !(error instanceof GitHubRequestError) ||
+        ![403, 404, 429].includes(error.status)
+      )
+        throw error;
+      const signIn = "Sign in to GitHub";
+      if (
+        (await vscode.window.showInformationMessage(
+          "Sign in to try opening a private pull request or if GitHub's public API limit was reached.",
+          signIn,
+        )) !== signIn
+      )
+        throw error;
+      const session = await vscode.authentication.getSession(
+        "github",
+        ["repo"],
+        {
+          createIfNone: true,
+        },
+      );
+      token = session.accessToken;
+      return loadPullRequest(pr, token);
+    }
+  });
+}
+
+interface PanelDiff {
+  snapshot: DiffSnapshot | GitHubSnapshot;
+  loadFile(name: string): DiffFile | Promise<DiffFile>;
+}
+
+function openPanel(
+  context: vscode.ExtensionContext,
+  mode: DiffMode,
+  title: string,
+  load: (mode: DiffMode) => Promise<PanelDiff>,
+  directory?: vscode.Uri,
+): void {
   const media = vscode.Uri.joinPath(context.extensionUri, "media");
   const panel = vscode.window.createWebviewPanel(
     "codeReviewSankey",
-    "Directory Diff",
+    title,
     vscode.ViewColumn.Active,
     {
       enableScripts: true,
@@ -141,15 +230,18 @@ async function openDiff(
       retainContextWhenHidden: true,
     },
   );
-  let snapshot: DiffSnapshot | undefined;
+  let diff: PanelDiff | undefined;
   let generation = 0;
   let disposed = false;
   const openEntry = async (name: string, preview: boolean): Promise<void> => {
-    const entry = snapshot?.files.find((file) => file.path === name);
+    const snapshot = diff?.snapshot;
+    if (!snapshot || snapshot.mode === "github")
+      throw new Error("This file cannot be opened from the working tree.");
+    const entry = snapshot.files.find((file) => file.path === name);
     if (!entry || entry.status === "D" || entry.status === "T")
       throw new Error("This file cannot be opened from the working tree.");
     const target = vscode.Uri.joinPath(
-      vscode.Uri.file(repository.root),
+      vscode.Uri.file(snapshot.root),
       entry.path,
     );
     await vscode.window.showTextDocument(target, {
@@ -167,33 +259,31 @@ async function openDiff(
         if (
           type === "list" &&
           "mode" in message &&
-          (message.mode === "local" || message.mode === "main")
+          ((mode === "github" && message.mode === "github") ||
+            (mode !== "github" &&
+              (message.mode === "local" || message.mode === "main")))
         ) {
           const currentGeneration = ++generation;
-          snapshot = undefined;
-          repository.expressions = configuredExpressions(directory);
-          repository.allowed = await loadAllowlist(configuredAllowlist());
-          const result = await repository.snapshot(message.mode);
+          diff = undefined;
+          const result = await load(message.mode);
           if (disposed || generation !== currentGeneration) return;
-          snapshot = result;
+          diff = result;
           await panel.webview.postMessage({
             type: "list",
             requestId,
-            snapshot,
+            snapshot: result.snapshot,
           });
         } else if (
           type === "file" &&
           "path" in message &&
           typeof message.path === "string"
         ) {
-          if (!snapshot) throw new Error("Refresh the file list first.");
+          if (!diff) throw new Error("Refresh the file list first.");
           const currentGeneration = generation;
-          repository.expressions = configuredExpressions(directory);
-          repository.allowed = await loadAllowlist(configuredAllowlist());
-          const file = await repository.loadFile(snapshot, message.path);
+          const file = await diff.loadFile(message.path);
           if (disposed || generation !== currentGeneration) return;
           await panel.webview.postMessage({ type: "file", requestId, file });
-        } else if (type === "expressions") {
+        } else if (type === "expressions" && directory) {
           await editExpressions(directory);
         } else if (
           type === "copy" &&
@@ -243,6 +333,15 @@ async function openDiff(
 }
 
 export function activate(context: vscode.ExtensionContext): void {
+  context.subscriptions.push(
+    vscode.commands.registerCommand("codeReviewSankey.github", async () => {
+      try {
+        await openGitHub(context);
+      } catch (error) {
+        await vscode.window.showErrorMessage(errorMessage(error));
+      }
+    }),
+  );
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration(async (event) => {
       if (!event.affectsConfiguration("codeReviewSankey")) return;

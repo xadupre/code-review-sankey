@@ -39,7 +39,11 @@ export function checkLines(lines: string[]): void {
     throw new Error(`File too large to display (maximum ${MAX_LINES} lines).`);
 }
 
-export function parsePatch(entry: DiffEntry, patch: string): DiffFile {
+export function parsePatch(
+  entry: DiffEntry,
+  patch: string,
+  excerpt = false,
+): DiffFile {
   const file = emptyFile(entry);
   if (/^Binary files .* differ$/m.test(patch)) {
     file.binary = true;
@@ -47,6 +51,12 @@ export function parsePatch(entry: DiffEntry, patch: string): DiffFile {
   }
   let oldRemaining = 0;
   let newRemaining = 0;
+  let oldLine = 0;
+  let newLine = 0;
+  if (excerpt) {
+    file.oldNumbers = [];
+    file.newNumbers = [];
+  }
   let previous = "";
   let change: DiffChange | undefined;
   const finish = () => {
@@ -64,6 +74,8 @@ export function parsePatch(entry: DiffEntry, patch: string): DiffFile {
         finish();
         file.oldLines.push(text);
         file.newLines.push(text);
+        file.oldNumbers?.push(oldLine++);
+        file.newNumbers?.push(newLine++);
         oldRemaining--;
         newRemaining--;
       } else if (prefix === "-" || prefix === "+") {
@@ -75,10 +87,12 @@ export function parsePatch(entry: DiffEntry, patch: string): DiffFile {
         };
         if (prefix === "-") {
           file.oldLines.push(text);
+          file.oldNumbers?.push(oldLine++);
           change.oldCount++;
           oldRemaining--;
         } else {
           file.newLines.push(text);
+          file.newNumbers?.push(newLine++);
           change.newCount++;
           newRemaining--;
         }
@@ -92,10 +106,12 @@ export function parsePatch(entry: DiffEntry, patch: string): DiffFile {
       if (!match) throw new Error("Invalid Git diff header.");
       oldRemaining = Number(match[2] ?? 1);
       newRemaining = Number(match[4] ?? 1);
+      oldLine = Number(match[1]);
+      newLine = Number(match[3]);
       // Full-context patches must contain every line, including type changes.
       if (
-        (oldRemaining && Number(match[1]) !== 1) ||
-        (newRemaining && Number(match[3]) !== 1)
+        !excerpt &&
+        ((oldRemaining && oldLine !== 1) || (newRemaining && newLine !== 1))
       )
         throw new Error("Git returned an incomplete file diff.");
     }
