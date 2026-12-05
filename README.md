@@ -29,10 +29,15 @@ same commands are available from the Command Palette.
 
 ### Review a GitHub pull request
 
-Run **Code Review Sankey: Open GitHub Pull Request** from the Command Palette
-and paste a `https://github.com/owner/repo/pull/123` URL. No local checkout is
-needed. Public PRs can be opened without signing in; for a private PR, sign in
-to GitHub when prompted with an account that can access it.
+Run **Code Review Sankey: Open GitHub Pull Request** from the Command Palette.
+In a Git workspace with a `github.com` remote, choose from the recent open PRs
+or type a PR number and press Enter, even while the list is loading. The picker
+uses the active file’s repository when available and prefers its GitHub
+`origin` remote.
+
+You can also paste a `https://github.com/owner/repo/pull/123` URL without a local
+checkout. Public PRs can be opened without signing in; for a private PR, sign
+in to GitHub when prompted with an account that can access it.
 
 Select a changed file to see the side-by-side patch. Click a speech bubble
 between the panes to read the review comment and its replies. The view is

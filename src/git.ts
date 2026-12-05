@@ -126,6 +126,25 @@ export class DiffRepository {
     return new DiffRepository(canonicalRoot, resolved, scope || ".");
   }
 
+  async remoteUrls(): Promise<string[]> {
+    const names = (await this.git(["remote"]))
+      .toString("utf8")
+      .trim()
+      .split(/\r?\n/)
+      .filter(Boolean);
+    const ordered = [
+      ...names.filter((name) => name === "origin"),
+      ...names.filter((name) => name !== "origin"),
+    ];
+    return Promise.all(
+      ordered.map(async (name) =>
+        (await this.git(["remote", "get-url", "--", name]))
+          .toString("utf8")
+          .trim(),
+      ),
+    );
+  }
+
   private git(
     args: string[],
     allowedCodes: number[] = [0],

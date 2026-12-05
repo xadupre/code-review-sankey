@@ -1,9 +1,13 @@
 import * as vscode from "vscode";
 import { addToAllowlist, allowlistPath, loadAllowlist } from "./allowlist";
 import {
+  githubRepository,
   GitHubRequestError,
+  listOpenPullRequests,
   loadPullRequest,
+  parsePullRequestInput,
   parsePullRequestUrl,
+  type PullRequest,
 } from "./github";
 import { DiffRepository } from "./git";
 import { renderHtml } from "./render";
@@ -159,7 +163,103 @@ async function openDiff(
   );
 }
 
-async function openGitHub(context: vscode.ExtensionContext): Promise<void> {
+async function workspaceGitHubRepository(): Promise<string | undefined> {
+  if (!vscode.workspace.isTrusted) return;
+  const active = vscode.window.activeTextEditor?.document.uri;
+  const directories = (vscode.workspace.workspaceFolders ?? []).map(
+    (folder) => folder.uri,
+  );
+  if (active?.scheme === "file" && vscode.workspace.getWorkspaceFolder(active))
+    directories.unshift(vscode.Uri.joinPath(active, ".."));
+  for (const directory of directories) {
+    if (directory.scheme !== "file") continue;
+    try {
+      const git = await DiffRepository.open(directory.fsPath);
+      const repository = (await git.remoteUrls())
+        .map(githubRepository)
+        .find(Boolean);
+      if (repository) return repository;
+    } catch {
+      // A workspace folder need not be a Git checkout.
+    }
+  }
+}
+
+function pickPullRequest(repository: string): Promise<PullRequest | undefined> {
+  type Item = vscode.QuickPickItem & { pr: PullRequest };
+  const picker = vscode.window.createQuickPick<Item>();
+  const abort = new AbortController();
+  picker.title = `Open GitHub Pull Request — ${repository}`;
+  picker.placeholder = "Enter a PR number or paste a GitHub PR URL";
+  picker.matchOnDescription = true;
+  picker.ignoreFocusOut = true;
+  picker.busy = true;
+  let suggestions: Item[] = [];
+  const updateItems = () => {
+    let input: Item | undefined;
+    try {
+      const pr = parsePullRequestInput(picker.value, repository);
+      input = {
+        label: `Open ${pr.repository}#${pr.number}`,
+        pr,
+        alwaysShow: true,
+      };
+    } catch {
+      // A partial search can still match a suggested pull request.
+    }
+    picker.items = input ? [input, ...suggestions] : suggestions;
+    if (input) picker.activeItems = [input];
+  };
+  return new Promise((resolve) => {
+    const subscriptions = [
+      picker.onDidChangeValue(updateItems),
+      picker.onDidAccept(() => {
+        const pr = picker.selectedItems[0]?.pr ?? picker.activeItems[0]?.pr;
+        if (pr) {
+          resolve(pr);
+          picker.hide();
+        }
+      }),
+      picker.onDidHide(() => {
+        abort.abort();
+        for (const subscription of subscriptions) subscription.dispose();
+        picker.dispose();
+        resolve(undefined);
+      }),
+    ];
+    picker.show();
+    void (async () => {
+      try {
+        const session = await vscode.authentication.getSession(
+          "github",
+          ["repo"],
+          { silent: true },
+        );
+        if (abort.signal.aborted) return;
+        const pulls = await listOpenPullRequests(
+          repository,
+          session?.accessToken,
+          abort.signal,
+        );
+        if (abort.signal.aborted) return;
+        suggestions = pulls.map(({ number, title }) => ({
+          label: `#${number}`,
+          description: title,
+          pr: { repository, number: String(number) },
+        }));
+        updateItems();
+      } catch {
+        if (!abort.signal.aborted)
+          picker.placeholder =
+            "Could not load PRs. Enter a number or paste a GitHub PR URL";
+      } finally {
+        if (!abort.signal.aborted) picker.busy = false;
+      }
+    })();
+  });
+}
+
+async function promptPullRequestUrl(): Promise<PullRequest | undefined> {
   const url = await vscode.window.showInputBox({
     title: "Open GitHub Pull Request",
     prompt: "Paste the pull request URL from github.com.",
@@ -173,8 +273,15 @@ async function openGitHub(context: vscode.ExtensionContext): Promise<void> {
       }
     },
   });
-  if (url === undefined) return;
-  const pr = parsePullRequestUrl(url);
+  return url === undefined ? undefined : parsePullRequestUrl(url);
+}
+
+async function openGitHub(context: vscode.ExtensionContext): Promise<void> {
+  const repository = await workspaceGitHubRepository();
+  const pr = repository
+    ? await pickPullRequest(repository)
+    : await promptPullRequestUrl();
+  if (!pr) return;
   let token: string | undefined;
   openPanel(context, "github", `${pr.repository}#${pr.number}`, async () => {
     try {

@@ -1,6 +1,90 @@
 import assert from "node:assert/strict";
+import { rm } from "node:fs/promises";
 import { test } from "node:test";
-import { loadPullRequest, parsePullRequestUrl } from "../src/github";
+import {
+  githubRepository,
+  listOpenPullRequests,
+  loadPullRequest,
+  parsePullRequestInput,
+  parsePullRequestUrl,
+} from "../src/github";
+import { DiffRepository } from "../src/git";
+import { createRepository, git } from "./helpers";
+
+test("finds GitHub remotes in checkout order with origin first", async (t) => {
+  const directory = await createRepository();
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await git(
+    directory,
+    "remote",
+    "add",
+    "alternate",
+    "git@github.com:owner/alternate.git",
+  );
+  await git(
+    directory,
+    "remote",
+    "add",
+    "origin",
+    "https://github.com/owner/repo.git",
+  );
+  const checkout = await DiffRepository.open(directory);
+  assert.deepEqual((await checkout.remoteUrls()).map(githubRepository), [
+    "owner/repo",
+    "owner/alternate",
+  ]);
+  assert.equal(
+    githubRepository("ssh://git@github.com/owner/repo.git"),
+    "owner/repo",
+  );
+  assert.equal(
+    githubRepository("https://github.com.example/owner/repo.git"),
+    undefined,
+  );
+  assert.equal(githubRepository("https://github.com/owner/.."), undefined);
+});
+
+test("accepts a typed number before suggestions arrive and preserves full URLs", async () => {
+  const repository = "owner/repo";
+  const controller = new AbortController();
+  let finish!: (response: Response) => void;
+  const pulls = listOpenPullRequests(
+    repository,
+    undefined,
+    controller.signal,
+    async (input, options) => {
+      assert.equal(
+        String(input),
+        "https://api.github.com/repos/owner/repo/pulls?state=open&per_page=100",
+      );
+      assert.equal(options?.redirect, "error");
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    },
+  );
+  assert.deepEqual(parsePullRequestInput(" 17 ", repository), {
+    repository,
+    number: "17",
+  });
+  assert.deepEqual(parsePullRequestInput("#18", repository), {
+    repository,
+    number: "18",
+  });
+  assert.throws(() => parsePullRequestInput("0", repository));
+  assert.deepEqual(
+    parsePullRequestInput(
+      "https://github.com/elsewhere/other/pull/9",
+      repository,
+    ),
+    {
+      repository: "elsewhere/other",
+      number: "9",
+    },
+  );
+  finish(Response.json([{ number: 22, title: "A reviewed change" }]));
+  assert.deepEqual(await pulls, [{ number: 22, title: "A reviewed change" }]);
+});
 
 test("accepts GitHub PR URLs (including the Files changed tab)", () => {
   assert.deepEqual(

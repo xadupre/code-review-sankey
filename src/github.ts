@@ -1,9 +1,27 @@
 import { emptyFile, MAX_BYTES, parsePatch } from "./patch";
 import type { DiffEntry, GitHubSnapshot, ReviewDiscussion } from "./types";
 
-interface PullRequest {
+export interface PullRequest {
   repository: string;
   number: string;
+}
+
+export function githubRepository(remote: string): string | undefined {
+  const match =
+    /^(?:https?:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([\w-]+\/[\w.-]+)\/?$/i.exec(
+      remote,
+    );
+  const repository = match?.[1]?.replace(/\.git$/i, "");
+  if (repository && !/\/(?:\.|\.\.)?$/.test(repository)) return repository;
+}
+
+export function parsePullRequestInput(
+  input: string,
+  repository: string,
+): PullRequest {
+  const value = input.trim();
+  const number = /^#?([1-9]\d*)$/.exec(value)?.[1];
+  return number ? { repository, number } : parsePullRequestUrl(value);
 }
 
 interface GitHubFile {
@@ -46,17 +64,49 @@ export class GitHubRequestError extends Error {
   }
 }
 
+function githubHeaders(token?: string) {
+  return {
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    ...(token ? { Authorization: "Bearer " + token } : {}),
+  };
+}
+
+export async function listOpenPullRequests(
+  repository: string,
+  token?: string,
+  signal?: AbortSignal,
+  request = fetch,
+): Promise<{ number: number; title: string }[]> {
+  const response = await request(
+    `https://api.github.com/repos/${repository}/pulls?state=open&per_page=100`,
+    {
+      headers: githubHeaders(token),
+      redirect: "error",
+      signal: AbortSignal.any([
+        AbortSignal.timeout(30_000),
+        ...(signal ? [signal] : []),
+      ]),
+    },
+  );
+  if (!response.ok) throw new GitHubRequestError(response.status);
+  const data: unknown = await response.json();
+  if (!Array.isArray(data)) throw new Error("Invalid GitHub API response.");
+  return data.filter(
+    (item): item is { number: number; title: string } =>
+      Number.isSafeInteger(item?.number) &&
+      item.number > 0 &&
+      typeof item.title === "string",
+  );
+}
+
 export async function loadPullRequest(
   { repository, number }: PullRequest,
   token?: string,
   request = fetch,
 ) {
   const endpoint = `https://api.github.com/repos/${repository}/pulls/${number}`;
-  const headers = {
-    Accept: "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28",
-    ...(token ? { Authorization: "Bearer " + token } : {}),
-  };
+  const headers = githubHeaders(token);
   async function getPage<T>(
     resource: "files" | "comments",
     page: number,
