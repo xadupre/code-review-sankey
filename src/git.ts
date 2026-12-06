@@ -63,6 +63,15 @@ async function readBoundedFile(absolute: string): Promise<Buffer> {
   }
 }
 
+export function directoryTitle(directory: string, maxLength = 30): string {
+  const name =
+    path.basename(directory.replace(/[\\/]+$/, "")) || directory || "Directory";
+  const chars = [...name];
+  return chars.length > maxLength
+    ? `${chars.slice(0, maxLength - 1).join("")}…`
+    : name;
+}
+
 export function isDiffPath(value: unknown): value is string {
   return (
     typeof value === "string" &&
