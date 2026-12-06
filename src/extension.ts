@@ -9,7 +9,7 @@ import {
   parsePullRequestUrl,
   type PullRequest,
 } from "./github";
-import { DiffRepository } from "./git";
+import { DiffRepository, directoryTitle } from "./git";
 import { renderHtml } from "./render";
 import {
   compileSearchExpressions,
@@ -146,7 +146,7 @@ async function openDiff(
   openPanel(
     context,
     mode,
-    "Directory Diff",
+    `Diff: ${directoryTitle(directory.fsPath)}`,
     async (mode) => {
       if (mode === "github") throw new Error("Invalid directory diff mode.");
       await configure();

@@ -10,6 +10,7 @@ All notable changes to Code Review Sankey are documented here.
 - Review GitHub patch excerpts side by side with original line numbers. Click inline markers to read review discussions and their replies without leaving VS Code.
 - Build and attach a VSIX package automatically when a GitHub release is published.
 - Add an icon for the VS Code extension and show it in the README.
+- Show the compared directory name in the diff tab title, truncated when too long.
 
 ### Fixed
 

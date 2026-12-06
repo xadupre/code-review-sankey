@@ -3,7 +3,12 @@ import { chmod, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { DiffRepository, isDiffPath, parseEntries } from "../src/git";
+import {
+  DiffRepository,
+  directoryTitle,
+  isDiffPath,
+  parseEntries,
+} from "../src/git";
 import { parsePatch } from "../src/patch";
 import { compileSearchExpressions } from "../src/search-expressions";
 import { commit, createRepository, git, write } from "./helpers";
@@ -13,6 +18,17 @@ async function fixture(t: TestContext): Promise<string> {
   t.after(() => rm(directory, { recursive: true, force: true }));
   return directory;
 }
+
+test("directory title shows the folder name, truncated when too long", () => {
+  assert.equal(directoryTitle(path.join("home", "user", "project")), "project");
+  assert.equal(
+    directoryTitle(`${path.join("home", "project")}${path.sep}`),
+    "project",
+  );
+  assert.equal(directoryTitle("a-very-long-directory-name", 10), "a-very-lo…");
+  assert.equal(directoryTitle("exactly-10", 10), "exactly-10");
+  assert.equal(directoryTitle(path.sep), path.sep);
+});
 
 test("local diff combines staged, unstaged and untracked changes, excluding ignored files", async (t) => {
   const directory = await fixture(t);
