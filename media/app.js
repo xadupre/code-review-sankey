@@ -94,6 +94,19 @@ function clearError() {
   byId("error").textContent = "";
 }
 
+function toSafeHttpUrl(value) {
+  if (typeof value !== "string" || value.trim() === "") return null;
+  try {
+    const parsed = new URL(value, window.location.href);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.href;
+    }
+  } catch {
+    // Invalid URL; fall through to null.
+  }
+  return null;
+}
+
 function closePullRequestDetails(focus = false) {
   prDetails.hidden = true;
   newPane.inert = false;
@@ -121,7 +134,9 @@ function setViewMode(isGithub, pullRequest) {
       pullRequest.description === null || pullRequest.description === ""
         ? "No description provided."
         : pullRequest.description;
-    prLink.href = pullRequest.url;
+    const safePullRequestUrl = toSafeHttpUrl(pullRequest.url);
+    if (safePullRequestUrl) prLink.href = safePullRequestUrl;
+    else prLink.removeAttribute("href");
   } else {
     closePullRequestDetails();
     prLink.removeAttribute("href");
