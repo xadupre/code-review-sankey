@@ -160,6 +160,15 @@ async function openDiff(
       };
     },
     directory,
+    async (signal) => {
+      const github = (await repository.remoteUrls())
+        .map(githubRepository)
+        .find(Boolean);
+      if (signal.aborted) return;
+      if (!github)
+        throw new Error("The compared repository has no github.com remote.");
+      return pickPullRequest(github, signal);
+    },
   );
 }
 
@@ -185,10 +194,16 @@ async function workspaceGitHubRepository(): Promise<string | undefined> {
   }
 }
 
-function pickPullRequest(repository: string): Promise<PullRequest | undefined> {
+function pickPullRequest(
+  repository: string,
+  signal?: AbortSignal,
+): Promise<PullRequest | undefined> {
+  if (signal?.aborted) return Promise.resolve(undefined);
   type Item = vscode.QuickPickItem & { pr: PullRequest };
   const picker = vscode.window.createQuickPick<Item>();
   const abort = new AbortController();
+  const cancel = () => picker.hide();
+  signal?.addEventListener("abort", cancel, { once: true });
   picker.title = `Open GitHub Pull Request — ${repository}`;
   picker.placeholder = "Enter a PR number or paste a GitHub PR URL";
   picker.matchOnDescription = true;
@@ -221,6 +236,7 @@ function pickPullRequest(repository: string): Promise<PullRequest | undefined> {
         }
       }),
       picker.onDidHide(() => {
+        signal?.removeEventListener("abort", cancel);
         abort.abort();
         for (const subscription of subscriptions) subscription.dispose();
         picker.dispose();
@@ -306,8 +322,17 @@ async function openGitHub(context: vscode.ExtensionContext): Promise<void> {
     ? await pickPullRequest(repository)
     : await promptPullRequestUrl();
   if (!pr) return;
+  openPanel(
+    context,
+    "github",
+    `${pr.repository}#${pr.number}`,
+    pullRequestLoader(pr),
+  );
+}
+
+function pullRequestLoader(pr: PullRequest): () => Promise<PanelDiff> {
   let token: string | undefined;
-  openPanel(context, "github", `${pr.repository}#${pr.number}`, async () => {
+  return async () => {
     let pullRequest: Awaited<ReturnType<typeof loadPullRequest>>;
     try {
       pullRequest = await loadPullRequest(pr, token);
@@ -327,7 +352,7 @@ async function openGitHub(context: vscode.ExtensionContext): Promise<void> {
         }
       },
     };
-  });
+  };
 }
 
 interface PanelDiff {
@@ -341,6 +366,7 @@ function openPanel(
   title: string,
   load: (mode: DiffMode) => Promise<PanelDiff>,
   directory?: vscode.Uri,
+  choosePullRequest?: (signal: AbortSignal) => Promise<PullRequest | undefined>,
 ): void {
   const media = vscode.Uri.joinPath(context.extensionUri, "media");
   const panel = vscode.window.createWebviewPanel(
@@ -354,8 +380,15 @@ function openPanel(
     },
   );
   let diff: PanelDiff | undefined;
+  let currentPullRequestUrl: string | undefined;
+  let loadSelectedPullRequest: (() => Promise<PanelDiff>) | undefined;
+  let selectingPullRequest: AbortController | undefined;
   let generation = 0;
   let disposed = false;
+  const cancelPullRequestSelection = () => {
+    selectingPullRequest?.abort();
+    selectingPullRequest = undefined;
+  };
   const openEntry = async (name: string, preview: boolean): Promise<void> => {
     const snapshot = diff?.snapshot;
     if (!snapshot || snapshot.mode === "github")
@@ -384,18 +417,53 @@ function openPanel(
           "mode" in message &&
           ((mode === "github" && message.mode === "github") ||
             (mode !== "github" &&
-              (message.mode === "local" || message.mode === "main")))
+              (message.mode === "local" ||
+                message.mode === "main" ||
+                (message.mode === "github" && choosePullRequest))))
         ) {
+          cancelPullRequestSelection();
           const currentGeneration = ++generation;
+          if (message.mode !== "github") currentPullRequestUrl = undefined;
           diff = undefined;
-          const result = await load(message.mode);
+          let result: PanelDiff;
+          if (message.mode === "github" && choosePullRequest) {
+            if (!loadSelectedPullRequest)
+              throw new Error("Choose a pull request first.");
+            result = await loadSelectedPullRequest();
+          } else result = await load(message.mode);
           if (disposed || generation !== currentGeneration) return;
           diff = result;
+          currentPullRequestUrl =
+            result.snapshot.mode === "github" ? result.snapshot.url : undefined;
+          panel.title =
+            result.snapshot.mode === "github"
+              ? result.snapshot.directory
+              : title;
           await panel.webview.postMessage({
             type: "list",
             requestId,
             snapshot: result.snapshot,
           });
+        } else if (type === "choosePullRequest" && choosePullRequest) {
+          cancelPullRequestSelection();
+          const controller = new AbortController();
+          selectingPullRequest = controller;
+          try {
+            const pr = await choosePullRequest(controller.signal);
+            if (disposed || controller.signal.aborted) return;
+            if (pr) loadSelectedPullRequest = pullRequestLoader(pr);
+            await panel.webview.postMessage({
+              type: "pullRequest",
+              requestId,
+              pr: pr ? `${pr.repository}#${pr.number}` : null,
+            });
+          } catch (error) {
+            if (disposed || controller.signal.aborted) return;
+            throw error;
+          } finally {
+            if (selectingPullRequest === controller)
+              selectingPullRequest = undefined;
+          }
         } else if (
           type === "file" &&
           "path" in message &&
@@ -408,6 +476,17 @@ function openPanel(
           await panel.webview.postMessage({ type: "file", requestId, file });
         } else if (type === "expressions" && directory) {
           await editExpressions(directory);
+        } else if (type === "openPullRequest") {
+          if (!currentPullRequestUrl)
+            throw new Error("No pull request is currently displayed.");
+          if (!("url" in message) || message.url !== currentPullRequestUrl)
+            throw new Error("The pull request changed. Try again.");
+          if (
+            !(await vscode.env.openExternal(
+              vscode.Uri.parse(currentPullRequestUrl),
+            ))
+          )
+            throw new Error("Could not open the pull request on GitHub.");
         } else if (
           type === "copy" &&
           "text" in message &&
@@ -438,6 +517,7 @@ function openPanel(
   panel.onDidDispose(() => {
     panels.delete(panel);
     disposed = true;
+    cancelPullRequestSelection();
     generation++;
     listener.dispose();
   });

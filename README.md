@@ -29,31 +29,36 @@ same commands are available from the Command Palette.
 
 ### Review a GitHub pull request
 
-Run **Code Review Sankey: Open GitHub Pull Request** from the Command Palette.
-In a Git workspace with a `github.com` remote, choose from the recent open PRs
-or type a PR number and press Enter, even while the list is loading. The picker
-uses the active file’s repository when available and prefers its GitHub
-`origin` remote.
+In a directory comparison, choose **Choose a GitHub pull request...** under
+**Compare**. Select a recent open PR or enter its number or URL, even while the
+list is loading. The picker uses the compared directory's repository and prefers
+its GitHub `origin` remote. You can switch back to local comparisons or choose
+another PR in the same panel.
 
-You can also paste a `https://github.com/owner/repo/pull/123` URL without a local
-checkout. Public PRs can be opened without signing in; for a private PR, sign
-in to GitHub when prompted with an account that can access it.
+Alternatively, run **Code Review Sankey: Open GitHub Pull Request** from the
+Command Palette. Its picker uses the active file's repository when available,
+or accepts a `https://github.com/owner/repo/pull/123` URL without a checkout.
+Public PRs can be opened without signing in; for a private PR, sign in to
+GitHub when prompted with an account that can access it.
 
 Select a changed file to see the side-by-side patch. Click a speech bubble
-between the panes to read the review comment and its replies. The view is
-read-only and shows the changed lines and context GitHub returns, not the
-entire file. Outdated and file-level comments are not shown as line markers.
+between the panes to read the review comment and its replies. Above the right
+pane, **PR description** shows the full description as Markdown text, and
+**Open on GitHub** opens the PR in a browser. The view is read-only and shows
+the changed lines and context GitHub returns, not the entire file. Outdated and
+file-level comments are not shown as line markers.
 
 ## Compare
 
 - **Local changes vs HEAD** includes staged, unstaged, and untracked files.
 - **Changes since main (including local)** compares from the merge base of
   `main` and HEAD, including local changes. Uses `origin/main` if needed.
+- **GitHub pull request** shows the changes in the selected PR.
 
-The selected directory scopes the file list. The extension does not fetch or
-modify your Git state; run `git fetch` to update `main`. Unsaved editor changes
-are not included. Renames appear as deletions and additions; binary files are
-identified but not displayed.
+The selected directory scopes local comparisons; PR comparisons show the whole
+PR. The extension does not fetch or modify your Git state; run `git fetch` to
+update `main`. Unsaved editor changes are not included. Renames appear as
+deletions and additions; binary files are identified but not displayed.
 
 Press **Ctrl+F** (**Cmd+F** on macOS) or click **Find** to search the open
 file (both versions, case-insensitive). **Enter**/**Shift+Enter** (or **F3**)

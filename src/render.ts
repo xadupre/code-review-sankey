@@ -40,7 +40,9 @@ export function renderHtml(resources: Resources, mode: DiffMode): string {
         mode === "github"
           ? '<option value="github">GitHub pull request</option>'
           : `<option value="local">Local changes vs HEAD</option>
-      <option value="main">Changes since main (including local)</option>`
+      <option value="main">Changes since main (including local)</option>
+      <option value="github" hidden>GitHub pull request</option>
+      <option value="choose-github">Choose a GitHub pull request...</option>`
       }
     </select>
     <button id="refresh" type="button">Refresh</button>
@@ -78,13 +80,27 @@ export function renderHtml(resources: Resources, mode: DiffMode): string {
         <button id="open" type="button" disabled${mode === "github" ? " hidden" : ""}>Open file in editor</button>
       </div>
       <p id="file-status" role="status"></p>
-      <div id="side-labels"><span id="old-label">HEAD</span><span>${mode === "github" ? "Pull request head" : "Working tree"}</span></div>
+      <div id="side-labels">
+        <span id="old-label">HEAD</span>
+        <span class="side-controls">
+          <button id="pr-description" type="button" aria-controls="pr-details" aria-expanded="false" hidden>PR description</button>
+          <a id="pr-link" href="#" target="_blank" rel="noopener noreferrer" hidden>Open on GitHub</a>
+          <span id="new-label">${mode === "github" ? "Pull request head" : "Working tree"}</span>
+        </span>
+      </div>
       <div id="split">
         <div id="old" class="code" tabindex="0" aria-label="Base file"></div>
         <div id="divider" class="divider" role="separator" aria-label="Resize diff sides" aria-orientation="vertical" aria-valuemin="15" aria-valuemax="85" aria-valuenow="50" tabindex="0">
           <svg id="links" aria-hidden="true" preserveAspectRatio="none"></svg>
         </div>
         <div id="new" class="code" tabindex="0" aria-label="${mode === "github" ? "Pull request head" : "Working tree file"}"></div>
+        <section id="pr-details" tabindex="-1" aria-labelledby="pr-title" hidden>
+          <div class="pr-details-heading">
+            <strong id="pr-title"></strong>
+            <button id="pr-details-close" type="button">Close</button>
+          </div>
+          <p id="pr-body"></p>
+        </section>
         <div id="overview" role="slider" aria-label="File change overview" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-disabled="true" tabindex="-1" title="Removed lines on the left, added lines on the right. Click or use arrow keys to scroll.">
           <svg id="overview-marks" viewBox="0 0 2 10000" preserveAspectRatio="none" aria-hidden="true"><path id="removed-marks"></path><path id="added-marks"></path><path id="removed-comment-marks" class="comment-marks"></path><path id="added-comment-marks" class="comment-marks"></path><path id="old-sensitive-marks" class="sensitive-marks"></path><path id="new-sensitive-marks" class="sensitive-marks"></path></svg>
           <span id="old-window" class="viewport" hidden></span>

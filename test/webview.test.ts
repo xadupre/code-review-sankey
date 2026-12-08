@@ -6,10 +6,15 @@ import path from "node:path";
 import { test } from "node:test";
 import { chromium, type Browser } from "playwright";
 import { DiffRepository } from "../src/git";
-import { loadPullRequest, parsePullRequestUrl } from "../src/github";
+import {
+  githubRepository,
+  loadPullRequest,
+  parsePullRequestUrl,
+  type PullRequest,
+} from "../src/github";
 import { renderHtml } from "../src/render";
 import { compileSearchExpressions } from "../src/search-expressions";
-import type { DiffMode, DiffSnapshot } from "../src/types";
+import type { DiffMode, DiffSnapshot, GitHubSnapshot } from "../src/types";
 import { commit, createRepository, git, write } from "./helpers";
 
 test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switches modes", async (t) => {
@@ -60,6 +65,13 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
   await write(directory, "src/doc.py", "x = 1  # new\n");
   await write(directory, "unsafe.txt", "<img src=x onerror=alert(1)>\n");
   await write(directory, "new.bin", Buffer.from([0, 1, 2]));
+  await git(
+    directory,
+    "remote",
+    "add",
+    "origin",
+    "https://github.com/owner/repo.git",
+  );
   const repository = await DiffRepository.open(directory);
   progress("starting server");
   const server = createServer((request, response) => {
@@ -139,9 +151,26 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
     if (message.type() === "error") errors.push(message.text());
   });
   let snapshot: DiffSnapshot;
-  let pullRequest: Awaited<ReturnType<typeof loadPullRequest>>;
+  let pullRequest: Awaited<ReturnType<typeof loadPullRequest>> | undefined;
+  let selectedPullRequest = parsePullRequestUrl(
+    "https://github.com/owner/repo/pull/9",
+  );
+  let nextPullRequest: PullRequest | undefined;
+  let pickerRequests = 0;
+  let pausePicker: Promise<void> | undefined;
   const opened: string[] = [];
+  const openedPullRequests: string[] = [];
   const copied: string[] = [];
+  const description = [
+    "# Details",
+    "",
+    "Full description",
+    "<img src=x onerror=alert(1)>",
+    ...Array.from(
+      { length: 100 },
+      (_, index) => `Description line ${index + 1}`,
+    ),
+  ].join("\n");
   let expressionEdits = 0;
   let nextExpressions: { expression: string; regex: boolean }[] = [];
   await page.exposeFunction(
@@ -152,17 +181,26 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
       mode: DiffMode;
       path: string;
       text: string;
+      url: string;
     }) => {
       let response: object;
       try {
         if (message.type === "list") {
+          let currentSnapshot: DiffSnapshot | GitHubSnapshot;
           if (message.mode === "github") {
             pullRequest = await loadPullRequest(
-              parsePullRequestUrl("https://github.com/owner/repo/pull/9"),
+              selectedPullRequest,
               undefined,
-              async (input) =>
-                Response.json(
-                  new URL(String(input)).pathname.endsWith("/files")
+              async (input) => {
+                const url = new URL(String(input));
+                if (/\/pulls\/\d+$/.test(url.pathname))
+                  return Response.json({
+                    title: `Improve review #${selectedPullRequest.number}`,
+                    body:
+                      selectedPullRequest.number === "10" ? null : description,
+                  });
+                return Response.json(
+                  url.pathname.endsWith("/files")
                     ? [
                         {
                           filename: "review.txt",
@@ -187,14 +225,42 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
                           body: "Fixed in the next commit",
                         },
                       ],
-                ),
+                );
+              },
             );
-          } else snapshot = await repository.snapshot(message.mode);
+            currentSnapshot = pullRequest.snapshot;
+          } else {
+            snapshot = await repository.snapshot(message.mode);
+            pullRequest = undefined;
+            currentSnapshot = snapshot;
+          }
           response = {
             type: "list",
             requestId: message.requestId,
-            snapshot:
-              message.mode === "github" ? pullRequest.snapshot : snapshot,
+            snapshot: currentSnapshot,
+          };
+        } else if (message.type === "choosePullRequest") {
+          pickerRequests++;
+          await page.evaluate(
+            (count) => Reflect.set(window, "pickerStarted", count),
+            pickerRequests,
+          );
+          await pausePicker;
+          const remote = (await repository.remoteUrls())
+            .map(githubRepository)
+            .find(Boolean);
+          if (!remote)
+            throw new Error(
+              "The compared repository has no github.com remote.",
+            );
+          assert.equal(remote, "owner/repo");
+          if (nextPullRequest) selectedPullRequest = nextPullRequest;
+          response = {
+            type: "pullRequest",
+            requestId: message.requestId,
+            pr: nextPullRequest
+              ? `${nextPullRequest.repository}#${nextPullRequest.number}`
+              : null,
           };
         } else if (message.type === "file") {
           const file = pullRequest
@@ -208,6 +274,13 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
         } else if (message.type === "copy") {
           copied.push(message.text);
           return;
+        } else if (message.type === "openPullRequest") {
+          openedPullRequests.push(message.url);
+          await page.evaluate(
+            (count) => Reflect.set(window, "openedPullRequests", count),
+            openedPullRequests.length,
+          );
+          return;
         } else {
           opened.push(message.path);
           return;
@@ -220,16 +293,27 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
         };
       }
       await page.evaluate(
-        (data) => window.dispatchEvent(new MessageEvent("message", { data })),
-        response,
+        ({ data, count, isPicker }) => {
+          if (isPicker) Reflect.set(window, "pickerResponses", count);
+          window.dispatchEvent(new MessageEvent("message", { data }));
+        },
+        {
+          data: response,
+          count: pickerRequests,
+          isPicker: message.type === "choosePullRequest",
+        },
       );
     },
   );
   await page.addInitScript(() => {
     Object.assign(window, {
       acquireVsCodeApi: () => ({
-        getState: () => undefined,
-        setState: () => {},
+        getState: () => {
+          const value = sessionStorage.getItem("test-state");
+          return value ? JSON.parse(value) : undefined;
+        },
+        setState: (value: unknown) =>
+          sessionStorage.setItem("test-state", JSON.stringify(value)),
         postMessage: (message: unknown) => {
           const host = Reflect.get(window, "hostMessage") as (
             message: unknown,
@@ -618,8 +702,174 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
   await page.locator('#tree button[data-path="new.bin"]').click();
   await page.locator("#error").waitFor({ state: "visible" });
   assert.match((await page.locator("#error").textContent())!, /UTF-8/);
+  await write(directory, "new.bin", Buffer.from([0, 1, 2]));
+
+  progress("testing PR selection in Compare");
+  await page.locator("#mode").selectOption("choose-github");
+  await page.waitForFunction(
+    () => Reflect.get(window, "pickerResponses") === 1,
+  );
+  assert.equal(await page.locator("#mode").inputValue(), "local");
+  assert.equal(
+    await page.locator('#tree button[data-path="src/doc.py"]').count(),
+    1,
+  );
+
+  nextPullRequest = parsePullRequestUrl("https://github.com/owner/repo/pull/9");
+  await page.locator("#mode").selectOption("choose-github");
+  await page.waitForFunction(
+    () => Reflect.get(window, "pickerResponses") === 2,
+  );
+  await page.locator('#tree button[data-path="review.txt"]').waitFor();
+  await page.waitForFunction(
+    () => document.querySelector('#new .line[data-line="30"]') !== null,
+  );
+  assert.equal(await page.locator("#mode").inputValue(), "github");
+  assert.match(
+    (await page.locator('#mode option[value="github"]').textContent())!,
+    /owner\/repo#9: Improve review #9/,
+  );
+  assert.equal(
+    await page.locator("#new-label").textContent(),
+    "Pull request head",
+  );
+  assert.equal(await page.locator("#expressions").isHidden(), true);
+  assert.equal(await page.locator("#open").isHidden(), true);
+  assert.equal(
+    JSON.parse(
+      (await page
+        .locator('#tree button[data-path="review.txt"]')
+        .getAttribute("data-vscode-context"))!,
+    ).fileOpenable,
+    false,
+  );
+  assert.equal(
+    await page.locator("#pr-link").getAttribute("href"),
+    "https://github.com/owner/repo/pull/9",
+  );
+  await page.locator("#pr-description").click();
+  await page.locator("#pr-details").waitFor({ state: "visible" });
+  assert.equal(
+    await page
+      .locator("#new")
+      .evaluate((element) => element.hasAttribute("inert")),
+    true,
+  );
+  assert.equal(
+    await page.locator("#pr-title").textContent(),
+    "owner/repo#9: Improve review #9",
+  );
+  assert.equal(await page.locator("#pr-body").textContent(), description);
+  assert.equal(await page.locator("#pr-details img").count(), 0);
+  const detailsBounds = (await page.locator("#pr-details").boundingBox())!;
+  const headBounds = (await page.locator("#new").boundingBox())!;
+  assert.ok(Math.abs(detailsBounds.x - headBounds.x) < 1);
+  assert.ok(Math.abs(detailsBounds.width - headBounds.width) < 1);
+  assert.ok(Math.abs(detailsBounds.height - headBounds.height) < 1);
+  assert.equal(
+    await page
+      .locator("#pr-details")
+      .evaluate((element) => element.scrollHeight > element.clientHeight),
+    true,
+  );
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#pr-details").isHidden(), true);
+  assert.equal(
+    await page
+      .locator("#new")
+      .evaluate((element) => element.hasAttribute("inert")),
+    false,
+  );
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.id),
+    "pr-description",
+  );
+  await page.locator("#pr-link").click();
+  await page.waitForFunction(
+    () => Reflect.get(window, "openedPullRequests") === 1,
+  );
+  assert.deepEqual(openedPullRequests, [
+    "https://github.com/owner/repo/pull/9",
+  ]);
+  await page.reload();
+  await page.locator('#tree button[data-path="review.txt"]').waitFor();
+  assert.equal(await page.locator("#mode").inputValue(), "github");
+  assert.match(
+    (await page.locator('#mode option[value="github"]').textContent())!,
+    /owner\/repo#9: Improve review #9/,
+  );
+
+  await page.locator("#mode").selectOption("local");
+  await page.locator('#tree button[data-path="src/doc.py"]').waitFor();
+  assert.equal(await page.locator("#new-label").textContent(), "Working tree");
+  assert.equal(await page.locator("#pr-description").isHidden(), true);
+  assert.equal(await page.locator("#pr-link").isHidden(), true);
+  assert.equal(await page.locator("#expressions").isHidden(), false);
+  await page.locator("#mode").selectOption("github");
+  await page.locator('#tree button[data-path="review.txt"]').waitFor();
+  await page.locator("#pr-description").click();
+  nextPullRequest = undefined;
+  await page.locator("#mode").selectOption("choose-github");
+  await page.waitForFunction(
+    () => Reflect.get(window, "pickerResponses") === 3,
+  );
+  assert.equal(await page.locator("#mode").inputValue(), "github");
+  assert.equal(await page.locator("#pr-details").isHidden(), false);
+
+  nextPullRequest = parsePullRequestUrl(
+    "https://github.com/owner/repo/pull/10",
+  );
+  await page.locator("#mode").selectOption("choose-github");
+  await page.waitForFunction(
+    () => Reflect.get(window, "pickerResponses") === 4,
+  );
+  await page.waitForFunction(() =>
+    document.getElementById("status")!.textContent!.includes("owner/repo#10"),
+  );
+  assert.equal(await page.locator("#pr-details").isHidden(), true);
+  assert.equal(
+    await page.locator("#pr-link").getAttribute("href"),
+    "https://github.com/owner/repo/pull/10",
+  );
+  await page.locator("#pr-description").click();
+  assert.equal(
+    await page.locator("#pr-body").textContent(),
+    "No description provided.",
+  );
+  await page.locator("#pr-details-close").click();
+
+  let releasePicker!: () => void;
+  pausePicker = new Promise((resolve) => {
+    releasePicker = resolve;
+  });
+  nextPullRequest = parsePullRequestUrl(
+    "https://github.com/owner/repo/pull/11",
+  );
+  await page.locator("#mode").selectOption("choose-github");
+  await page.waitForFunction(() => Reflect.get(window, "pickerStarted") === 5);
+  await page.locator("#mode").selectOption("main");
+  await page.locator('#tree button[data-path="branch.txt"]').waitFor();
+  releasePicker();
+  pausePicker = undefined;
+  await page.waitForFunction(
+    () => Reflect.get(window, "pickerResponses") === 5,
+  );
+  assert.equal(await page.locator("#mode").inputValue(), "main");
+  assert.equal(await page.locator("#pr-description").isHidden(), true);
+
+  await git(directory, "remote", "remove", "origin");
+  await page.locator("#mode").selectOption("choose-github");
+  await page.locator("#error").waitFor({ state: "visible" });
+  assert.match(
+    (await page.locator("#error").textContent())!,
+    /no github.com remote/,
+  );
+  assert.equal(await page.locator("#mode").inputValue(), "main");
 
   progress("testing GitHub PR discussions");
+  selectedPullRequest = parsePullRequestUrl(
+    "https://github.com/owner/repo/pull/9",
+  );
   await page.goto(`${origin}/github`);
   await page.locator('#tree button[data-path="review.txt"]').click();
   const marker = page.locator("#divider .discussion-marker");

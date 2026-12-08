@@ -59,4 +59,7 @@ export interface DiffSnapshot extends Snapshot {
 
 export interface GitHubSnapshot extends Snapshot {
   mode: "github";
+  title: string;
+  description: string | null;
+  url: string;
 }

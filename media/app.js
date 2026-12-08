@@ -8,16 +8,36 @@ const newPane = byId("new");
 const tree = byId("tree");
 const overview = byId("overview");
 const mode = byId("mode");
-const github = document.body.dataset.mode === "github";
-const newSideLabel = github ? "pull request head" : "working tree";
+const standaloneGithub = document.body.dataset.mode === "github";
+const githubOption = mode.querySelector('option[value="github"]');
+const prDescription = byId("pr-description");
+const prDetails = byId("pr-details");
+const prLink = byId("pr-link");
 const discussion = byId("discussion");
 let markers = [];
 const saved = vscode.getState();
+let pullRequestLabel =
+  !standaloneGithub && typeof saved?.pullRequestLabel === "string"
+    ? saved.pullRequestLabel
+    : undefined;
+if (pullRequestLabel) {
+  githubOption.hidden = false;
+  githubOption.textContent = pullRequestLabel;
+}
 const notes = byId("notes");
 const notesText = byId("notes-text");
 notesText.value = saved?.notes ?? "";
 notes.hidden = !notesText.value;
-mode.value = github ? "github" : (saved?.mode ?? document.body.dataset.mode);
+mode.value = standaloneGithub
+  ? "github"
+  : saved?.mode === "local" ||
+      saved?.mode === "main" ||
+      (saved?.mode === "github" && pullRequestLabel)
+    ? saved.mode
+    : document.body.dataset.mode;
+let currentMode = mode.value;
+let github = currentMode === "github";
+let newSideLabel = github ? "pull request head" : "working tree";
 byId("filter").value = saved?.filter ?? "";
 let snapshot;
 let file;
@@ -25,6 +45,7 @@ let selected = saved?.path;
 let requestId = 0;
 let listRequest;
 let fileRequest;
+let pullRequestRequest;
 let changeIndex = -1;
 let pendingDirection;
 let pendingLine;
@@ -49,6 +70,7 @@ function persist() {
     treeWidth,
     notesHeight,
     notes: notesText.value,
+    pullRequestLabel,
   });
 }
 
@@ -72,9 +94,59 @@ function clearError() {
   byId("error").textContent = "";
 }
 
+function toSafeHttpUrl(value) {
+  if (typeof value !== "string" || value.trim() === "") return null;
+  try {
+    const parsed = new URL(value, window.location.href);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.href;
+    }
+  } catch {
+    // Invalid URL; fall through to null.
+  }
+  return null;
+}
+
+function closePullRequestDetails(focus = false) {
+  prDetails.hidden = true;
+  newPane.inert = false;
+  prDescription.setAttribute("aria-expanded", "false");
+  if (focus && !prDescription.hidden) prDescription.focus();
+}
+
+function setViewMode(isGithub, pullRequest) {
+  github = isGithub;
+  newSideLabel = github ? "pull request head" : "working tree";
+  byId("new-label").textContent = github ? "Pull request head" : "Working tree";
+  newPane.setAttribute(
+    "aria-label",
+    github ? "Pull request head" : "Working tree file",
+  );
+  byId("expressions").hidden = github;
+  byId("open").hidden = github;
+  const hasDetails = github && pullRequest?.mode === "github";
+  prDescription.hidden = !hasDetails;
+  prLink.hidden = !hasDetails;
+  if (hasDetails) {
+    byId("pr-title").textContent =
+      `${pullRequest.directory}: ${pullRequest.title}`;
+    byId("pr-body").textContent =
+      pullRequest.description === null || pullRequest.description === ""
+        ? "No description provided."
+        : pullRequest.description;
+    const safePullRequestUrl = toSafeHttpUrl(pullRequest.url);
+    if (safePullRequestUrl) prLink.href = safePullRequestUrl;
+    else prLink.removeAttribute("href");
+  } else {
+    closePullRequestDetails();
+    prLink.removeAttribute("href");
+  }
+}
+
 /** Reloads the list; a quiet refresh keeps the current view until data arrives. */
 function refresh(quiet = false) {
   clearError();
+  pullRequestRequest = undefined;
   pendingDirection = undefined;
   fileRequest = undefined;
   quietRefresh = quiet && Boolean(snapshot);
@@ -84,6 +156,7 @@ function refresh(quiet = false) {
     tree.replaceChildren();
     byId("file-count").textContent = "";
     byId("status").textContent = "Loading directory diff...";
+    setViewMode(mode.value === "github");
   }
   listRequest = ++requestId;
   persist();
@@ -103,6 +176,7 @@ function reloadFile() {
 
 function selectFile(path, direction) {
   quietFile = false;
+  closePullRequestDetails();
   selected = path;
   pendingDirection = direction;
   clearError();
@@ -876,7 +950,19 @@ window.addEventListener("message", (event) => {
   const message = event.data;
   if (message.type === "list" && message.requestId === listRequest) {
     listRequest = undefined;
+    const previous = snapshot;
     snapshot = message.snapshot;
+    if (
+      previous?.mode === "github" &&
+      (snapshot.mode !== "github" || previous.directory !== snapshot.directory)
+    )
+      closePullRequestDetails();
+    setViewMode(snapshot.mode === "github", snapshot);
+    if (!standaloneGithub && snapshot.mode === "github") {
+      pullRequestLabel = `${snapshot.directory}: ${snapshot.title}`;
+      githubOption.hidden = false;
+      githubOption.textContent = pullRequestLabel;
+    }
     byId("status").textContent =
       `${snapshot.files.length} changed file(s) in ${snapshot.directory}${github ? " · GitHub patch excerpts" : ""}`;
     byId("old-label").textContent = snapshot.baseLabel;
@@ -892,6 +978,18 @@ window.addEventListener("message", (event) => {
       byId("filename").textContent = "No changes";
       persist();
     }
+  } else if (
+    message.type === "pullRequest" &&
+    message.requestId === pullRequestRequest
+  ) {
+    pullRequestRequest = undefined;
+    if (typeof message.pr === "string") {
+      pullRequestLabel = message.pr;
+      githubOption.hidden = false;
+      githubOption.textContent = pullRequestLabel;
+      mode.value = currentMode = "github";
+      refresh();
+    }
   } else if (message.type === "refresh") {
     refresh(true);
   } else if (message.type === "file" && message.requestId === fileRequest) {
@@ -903,8 +1001,11 @@ window.addEventListener("message", (event) => {
     message.type === "error" &&
     (message.requestId === listRequest ||
       message.requestId === fileRequest ||
+      message.requestId === pullRequestRequest ||
       message.requestId === requestId)
   ) {
+    if (message.requestId === pullRequestRequest)
+      pullRequestRequest = undefined;
     byId("error").textContent = message.error;
     byId("error").hidden = false;
     byId("file-status").textContent = "";
@@ -1012,7 +1113,47 @@ byId("refresh").addEventListener("click", refresh);
 byId("expressions").addEventListener("click", () =>
   vscode.postMessage({ type: "expressions", requestId: ++requestId }),
 );
-mode.addEventListener("change", refresh);
+mode.addEventListener("change", () => {
+  if (mode.value === "choose-github") {
+    mode.value = currentMode;
+    clearError();
+    pullRequestRequest = ++requestId;
+    vscode.postMessage({
+      type: "choosePullRequest",
+      requestId: pullRequestRequest,
+    });
+  } else {
+    currentMode = mode.value;
+    refresh();
+  }
+});
+prDescription.addEventListener("click", () => {
+  if (!prDetails.hidden) closePullRequestDetails(true);
+  else {
+    prDetails.hidden = false;
+    newPane.inert = true;
+    prDescription.setAttribute("aria-expanded", "true");
+    prDetails.focus();
+  }
+});
+byId("pr-details-close").addEventListener("click", () =>
+  closePullRequestDetails(true),
+);
+prDetails.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    event.stopPropagation();
+    closePullRequestDetails(true);
+  }
+});
+prLink.addEventListener("click", (event) => {
+  event.preventDefault();
+  if (snapshot?.mode === "github")
+    vscode.postMessage({
+      type: "openPullRequest",
+      requestId: ++requestId,
+      url: snapshot.url,
+    });
+});
 byId("filter").addEventListener("input", () => {
   renderTree();
   persist();
