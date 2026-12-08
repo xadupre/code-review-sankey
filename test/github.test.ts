@@ -3,6 +3,7 @@ import { rm } from "node:fs/promises";
 import { test } from "node:test";
 import {
   githubRepository,
+  GitHubRequestError,
   listOpenPullRequests,
   loadPullRequest,
   parsePullRequestInput,
@@ -121,6 +122,11 @@ test("loads paginated files and discussions with true hunk line numbers", async 
     const route = `${url.pathname}?${url.searchParams.get("page")}:${url.searchParams.get("per_page")}`;
     endpoints.push(route);
     switch (route) {
+      case "/repos/owner/repo/pulls/9?null:null":
+        return Response.json({
+          title: "Improve review",
+          body: "First line\n\nFull description",
+        });
       case "/repos/owner/repo/pulls/9/files?1:100":
         return Response.json([file], {
           headers: { Link: '<https://api.github.com/>; rel="next"' },
@@ -156,7 +162,10 @@ test("loads paginated files and discussions with true hunk line numbers", async 
         throw new Error(`Unexpected endpoint: ${route}`);
     }
   });
-  assert.equal(endpoints.length, 3);
+  assert.equal(endpoints.length, 4);
+  assert.equal(result.snapshot.title, "Improve review");
+  assert.equal(result.snapshot.description, "First line\n\nFull description");
+  assert.equal(result.snapshot.url, "https://github.com/owner/repo/pull/9");
   assert.deepEqual(result.snapshot.files, [
     { path: "file.txt", status: "M" },
     { path: "asset.bin", status: "A" },
@@ -187,5 +196,32 @@ test("loads paginated files and discussions with true hunk line numbers", async 
     (await result.loadFile("asset.bin")).unavailable!,
     /did not provide/,
   );
-  assert.equal(endpoints.length, 4);
+  assert.equal(endpoints.length, 5);
+});
+
+test("accepts empty PR descriptions and rejects invalid metadata", async () => {
+  const pr = parsePullRequestUrl("https://github.com/owner/repo/pull/9");
+  const load = (metadata: unknown) =>
+    loadPullRequest(pr, undefined, async (input) =>
+      Response.json(
+        new URL(String(input)).pathname.endsWith("/9") ? metadata : [],
+      ),
+    );
+  assert.equal(
+    (await load({ title: "No description", body: null })).snapshot.description,
+    null,
+  );
+  await assert.rejects(
+    load({ title: "Invalid", body: 42 }),
+    /Invalid GitHub pull request response/,
+  );
+  await assert.rejects(
+    loadPullRequest(pr, undefined, async (input) =>
+      new URL(String(input)).pathname.endsWith("/9")
+        ? Response.json({ message: "Not Found" }, { status: 404 })
+        : Response.json([]),
+    ),
+    (error: unknown) =>
+      error instanceof GitHubRequestError && error.status === 404,
+  );
 });

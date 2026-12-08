@@ -107,6 +107,25 @@ export async function loadPullRequest(
 ) {
   const endpoint = `https://api.github.com/repos/${repository}/pulls/${number}`;
   const headers = githubHeaders(token);
+  async function details() {
+    const response = await request(endpoint, {
+      headers,
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) throw new GitHubRequestError(response.status);
+    const data: unknown = await response.json();
+    if (
+      !data ||
+      typeof data !== "object" ||
+      !("title" in data) ||
+      typeof data.title !== "string" ||
+      !("body" in data) ||
+      (typeof data.body !== "string" && data.body !== null)
+    )
+      throw new Error("Invalid GitHub pull request response.");
+    return { title: data.title, description: data.body };
+  }
   async function getPage<T>(
     resource: "files" | "comments",
     page: number,
@@ -133,7 +152,8 @@ export async function loadPullRequest(
     }
     throw new Error(`This pull request has too many ${resource} to display.`);
   }
-  const [files, comments] = await Promise.all([
+  const [metadata, files, comments] = await Promise.all([
+    details(),
     list<GitHubFile>("files"),
     list<GitHubComment>("comments"),
   ]);
@@ -155,6 +175,9 @@ export async function loadPullRequest(
     mode: "github",
     directory: `${repository}#${number}`,
     baseLabel: "Pull request base",
+    title: metadata.title,
+    description: metadata.description,
+    url: `https://github.com/${repository}/pull/${number}`,
     files: [...entries.values()].map(({ entry }) => entry),
   };
 
