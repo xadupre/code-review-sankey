@@ -2,7 +2,7 @@
 
 All notable changes to Code Review Sankey are documented here.
 
-## [0.1.1]
+## [0.1.1] - Unreleased
 
 ### Added
 
@@ -17,7 +17,7 @@ All notable changes to Code Review Sankey are documented here.
 - Update the VSIX packaging dependency to address a security advisory.
 - Harden path handling in the webview test server and fix test shutdown on Windows.
 
-## [0.1.0]
+## [0.1.0] - 2026-12-02
 
 ### Added
 
