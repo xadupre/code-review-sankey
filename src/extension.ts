@@ -10,7 +10,7 @@ import {
   type PullRequest,
 } from "./github";
 import { DiffRepository, directoryTitle, readEditableText } from "./git";
-import { MAX_BYTES } from "./patch";
+import { checkLines, MAX_BYTES, textLines } from "./patch";
 import { renderHtml } from "./render";
 import {
   compileSearchExpressions,
@@ -381,6 +381,7 @@ async function saveWorkingTreeFile(
     throw new Error("This file cannot be edited in place.");
   if (Buffer.byteLength(text) > MAX_BYTES || /[\0\r]/.test(text))
     throw new Error("The edit must be plain text and at most 4 MiB.");
+  checkLines(textLines(text));
 
   const expected =
     file.newLines.join("\n") +

@@ -3,6 +3,7 @@ import { readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import vscode from "./vscode.js";
 import { activate } from "../../dist/src/extension.js";
+import { MAX_LINES } from "../../dist/src/patch.js";
 
 const directory = await realpath(process.argv[2]);
 const uri = vscode.Uri.file(path.join(directory, "sample.txt"));
@@ -52,13 +53,21 @@ assert.equal(await readFile(uri.fsPath, "utf8"), external);
 assert.equal(dirty.text, "unsaved");
 vscode.state.documents.delete(uri.fsPath);
 
-assert.equal((await save(fileRequest, replacement)).type, "fileSaved");
+const atLimit = `first\n${"replacement\n".repeat(MAX_LINES - 2)}last\n`;
+const tooMany = await save(fileRequest, `${atLimit}\n`);
+assert.equal(tooMany.type, "error", "Saving more than MAX_LINES must fail");
+assert.match(tooMany.error, new RegExp(`maximum ${MAX_LINES} lines`));
+assert.equal(await readFile(uri.fsPath, "utf8"), external);
+
+assert.equal((await save(fileRequest, atLimit)).type, "fileSaved");
 assert.equal(
   await readFile(uri.fsPath, "utf8"),
-  "\uFEFFfirst\r\nreplacement\r\ninserted\r\nlast\r\n",
+  `\uFEFF${atLimit.replaceAll("\n", "\r\n")}`,
 );
 assert.deepEqual(vscode.state.editors, []);
 assert.match((await save(fileRequest, "stale")).error, /no longer/);
+await load("sample.txt");
+assert.equal(last().file.newLines.length, MAX_LINES);
 
 const lineContext = { filePath: "sample.txt", fileLine: 3 };
 await panel.send({
