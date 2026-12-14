@@ -63,6 +63,23 @@ async function readBoundedFile(absolute: string): Promise<Buffer> {
   }
 }
 
+export async function readEditableText(
+  root: string,
+  name: string,
+): Promise<string> {
+  const absolute = path.resolve(root, name);
+  const relative = path.relative(root, absolute);
+  if (
+    !isDiffPath(relative.split(path.sep).join("/")) ||
+    (await realpath(absolute)) !== absolute ||
+    !(await lstat(absolute)).isFile()
+  )
+    throw new Error("Only regular files in the working tree can be edited.");
+  const buffer = await readBoundedFile(absolute);
+  if (buffer.includes(0)) throw new Error("Binary files cannot be edited.");
+  return decodeText(buffer);
+}
+
 export function directoryTitle(directory: string, maxLength = 30): string {
   const name =
     path.basename(directory.replace(/[\\/]+$/, "")) || directory || "Directory";

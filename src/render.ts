@@ -32,7 +32,7 @@ export function renderHtml(resources: Resources, mode: DiffMode): string {
   <title>Code Review Sankey</title>
 </head>
 <body data-mode="${mode}">
-  <header class="toolbar">
+  <header id="controls" class="toolbar">
     <strong>Code Review Sankey</strong>
     <label for="mode">Compare</label>
     <select id="mode"${mode === "github" ? " disabled" : ""}>
@@ -67,7 +67,7 @@ export function renderHtml(resources: Resources, mode: DiffMode): string {
     </aside>
     <div id="tree-divider" class="divider" role="separator" aria-label="Resize file tree" aria-orientation="vertical" aria-valuemin="120" aria-valuemax="600" aria-valuenow="220" tabindex="0"></div>
     <section id="file" aria-label="File comparison">
-      <div class="file-heading">
+      <div id="file-heading" class="file-heading">
         <strong id="filename">Select a file</strong>
         <div id="find" role="search" hidden>
           <input id="find-text" type="search" placeholder="Find in file (Enter: next, Shift+Enter: previous)" aria-label="Find in file" autocomplete="off">
@@ -77,6 +77,7 @@ export function renderHtml(resources: Resources, mode: DiffMode): string {
           <button id="find-close" type="button" title="Close (Escape)" aria-label="Close find">✕</button>
         </div>
         <button id="find-open" type="button" title="Find in file (Ctrl+F)">Find</button>
+        <button id="edit-open" type="button" title="Edit the working tree at the last clicked or first visible line" disabled${mode === "github" ? " hidden" : ""}>Edit in Place</button>
         <button id="open" type="button" disabled${mode === "github" ? " hidden" : ""}>Open file in editor</button>
       </div>
       <p id="file-status" role="status"></p>
@@ -94,6 +95,13 @@ export function renderHtml(resources: Resources, mode: DiffMode): string {
           <svg id="links" aria-hidden="true" preserveAspectRatio="none"></svg>
         </div>
         <div id="new" class="code" tabindex="0" aria-label="${mode === "github" ? "Pull request head" : "Working tree file"}"></div>
+        <section id="edit" aria-label="Edit working tree file" hidden>
+          <textarea id="edit-text" class="code" aria-label="Working tree text" spellcheck="false" wrap="off"></textarea>
+          <div class="edit-actions">
+            <button id="edit-save" type="button" title="Ctrl+Enter (Cmd+Enter on macOS)">Save</button>
+            <button id="edit-cancel" type="button" title="Escape">Cancel</button>
+          </div>
+        </section>
         <section id="pr-details" tabindex="-1" aria-labelledby="pr-title" hidden>
           <div class="pr-details-heading">
             <strong id="pr-title"></strong>

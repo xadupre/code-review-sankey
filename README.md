@@ -67,7 +67,11 @@ and **No matches** when nothing is found. The file filter on the left only
 matches paths; press **Enter** there to open the first matching file.
 
 Right-click a file in the tree and choose **Open in New Editor Tab** to open
-the working-tree version beside the diff.
+the working-tree version beside the diff. To stay in the review panel, right-click
+a line on the working-tree side and choose **Edit in Place**. The editor starts
+at that line. **Save** (Ctrl+Enter, or Cmd+Enter on macOS) writes the local file
+and refreshes the diff; **Cancel** or Escape leaves it unchanged. The base and
+GitHub PR views are read-only.
 
 Click a line to append its `path:line` reference to the review notes box at the
 bottom (`(base)` marks lines of the old version) and type a comment after it.
