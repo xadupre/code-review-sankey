@@ -25,7 +25,8 @@ npm, and the VS Code Desktop `code` command.
 
 In the Extension Development Host, right-click a directory in Explorer and
 select **Code Review Sankey → Local Changes** or **Changes Since main**. The
-same commands are available from the Command Palette.
+same commands are available from the Command Palette. The workspace must be
+trusted; untrusted workspaces are not supported.
 
 ### Review a GitHub pull request
 
