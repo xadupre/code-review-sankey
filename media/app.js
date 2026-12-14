@@ -14,6 +14,7 @@ const prDescription = byId("pr-description");
 const prDetails = byId("pr-details");
 const prLink = byId("pr-link");
 const discussion = byId("discussion");
+const editor = byId("edit-text");
 let markers = [];
 const saved = vscode.getState();
 let pullRequestLabel =
@@ -45,6 +46,10 @@ let selected = saved?.path;
 let requestId = 0;
 let listRequest;
 let fileRequest;
+let renderedFileRequest;
+let workingLine;
+let edit;
+let deferredRefresh = false;
 let pullRequestRequest;
 let changeIndex = -1;
 let pendingDirection;
@@ -76,6 +81,7 @@ function persist() {
 
 function clearFile() {
   file = undefined;
+  renderedFileRequest = workingLine = undefined;
   clearDiscussions();
   changeIndex = -1;
   expectedOld = expectedNew = undefined;
@@ -85,6 +91,7 @@ function clearFile() {
   byId("filename").textContent = selected ?? "Select a file";
   byId("file-status").textContent = "";
   byId("open").disabled = true;
+  byId("edit-open").disabled = true;
   updateNavigation();
   scheduleDraw();
 }
@@ -124,6 +131,7 @@ function setViewMode(isGithub, pullRequest) {
   );
   byId("expressions").hidden = github;
   byId("open").hidden = github;
+  byId("edit-open").hidden = github;
   const hasDetails = github && pullRequest?.mode === "github";
   prDescription.hidden = !hasDetails;
   prLink.hidden = !hasDetails;
@@ -145,11 +153,16 @@ function setViewMode(isGithub, pullRequest) {
 
 /** Reloads the list; a quiet refresh keeps the current view until data arrives. */
 function refresh(quiet = false) {
+  if (edit) {
+    deferredRefresh = true;
+    return;
+  }
   clearError();
   pullRequestRequest = undefined;
   pendingDirection = undefined;
   fileRequest = undefined;
   quietRefresh = quiet && Boolean(snapshot);
+  byId("edit-open").disabled = true;
   if (!quietRefresh) {
     snapshot = undefined;
     clearFile();
@@ -175,6 +188,7 @@ function reloadFile() {
 }
 
 function selectFile(path, direction) {
+  if (edit) return;
   quietFile = false;
   closePullRequestDetails();
   selected = path;
@@ -260,6 +274,108 @@ function renderTree() {
       : "No changes.";
 }
 
+function canEdit(result) {
+  return (
+    !github &&
+    result &&
+    !result.binary &&
+    !result.unavailable &&
+    !["D", "T", "U"].includes(result.status)
+  );
+}
+
+function targetWorkingLine() {
+  return Math.min(
+    file.newLines.length || 1,
+    workingLine ?? Math.floor(newPane.scrollTop / lineHeight) + 1,
+  );
+}
+
+function setEditing(active) {
+  byId("edit").hidden = !active;
+  byId("split").classList.toggle("editing", active);
+  for (const id of ["controls", "sidebar", "file-heading", "notes"])
+    byId(id).inert = active;
+}
+
+function startEditing(line) {
+  if (edit || listRequest || fileRequest || !canEdit(file)) return;
+  if (
+    !Number.isSafeInteger(line) ||
+    line < 1 ||
+    line > (file.newLines.length || 1)
+  )
+    return;
+  clearError();
+  byId("secret-info").hidden = true;
+  const text = (
+    file.newLines.join("\n") +
+    (file.newLines.length && !file.newNoFinalNewline ? "\n" : "")
+  ).replace(/^\uFEFF/, "");
+  const offset = text
+    .split("\n", line - 1)
+    .reduce((length, part) => length + part.length + 1, 0);
+  edit = { text };
+  setEditing(true);
+  editor.value = text;
+  editor.focus();
+  editor.setSelectionRange(offset, offset);
+  editor.scrollTop = Math.max(0, (line - 4) * lineHeight);
+  editor.scrollLeft = 0;
+}
+
+function setSaving(saving) {
+  editor.readOnly = saving;
+  byId("edit-save").disabled = saving;
+  byId("edit-cancel").disabled = saving;
+}
+
+function finishEditing(refreshDiff = false) {
+  clearError();
+  edit = undefined;
+  setSaving(false);
+  setEditing(false);
+  editor.value = "";
+  newPane.focus({ preventScroll: true });
+  if (refreshDiff || deferredRefresh) {
+    deferredRefresh = false;
+    refresh(true);
+  }
+}
+
+function saveEdit() {
+  if (!edit || edit.requestId) return;
+  if (editor.value === edit.text) {
+    finishEditing();
+    return;
+  }
+  clearError();
+  edit.requestId = ++requestId;
+  setSaving(true);
+  vscode.postMessage({
+    type: "saveFile",
+    requestId: edit.requestId,
+    fileRequestId: renderedFileRequest,
+    text: editor.value,
+  });
+}
+
+byId("edit-open").addEventListener("click", () => {
+  if (file) startEditing(targetWorkingLine());
+});
+byId("edit-save").addEventListener("click", saveEdit);
+byId("edit-cancel").addEventListener("click", () => finishEditing());
+byId("edit").addEventListener("keydown", (event) => {
+  if (!edit || event.isComposing) return;
+  if (event.key === "Escape" && !edit.requestId) {
+    event.preventDefault();
+    finishEditing();
+  } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    saveEdit();
+  }
+});
+
 /** Splits a line into text, changed-range marks and sensitive-value spans. */
 function highlight(text, range, secrets) {
   const changed = range && range[0] < range[1] ? range : undefined;
@@ -307,6 +423,7 @@ function renderFile(result, keepView = false) {
     findIndex,
   };
   file = result;
+  const editable = canEdit(file);
   hoveredChange = -1;
   const oldChanged = new Map();
   const newChanged = new Map();
@@ -338,6 +455,15 @@ function renderFile(result, keepView = false) {
       const row = document.createElement("div");
       row.className = `line${changed.has(index) ? ` ${className}` : ""}`;
       row.dataset.line = String(file[`${side}Numbers`]?.[index] ?? index + 1);
+      if (side === "new" && editable)
+        row.dataset.vscodeContext = JSON.stringify({
+          webviewSection: "file",
+          filePath: file.path,
+          fileLine: index + 1,
+          fileOpenable: true,
+          fileEditable: true,
+          preventDefaultContextMenuItems: true,
+        });
       if (changed.has(index)) row.dataset.change = String(changed.get(index));
       const number = document.createElement("span");
       number.className = "line-number";
@@ -359,6 +485,7 @@ function renderFile(result, keepView = false) {
   renderDiscussions();
   byId("filename").textContent = file.path;
   byId("open").disabled = github || file.status === "D" || file.status === "T";
+  byId("edit-open").disabled = !editable;
   byId("file-status").textContent =
     file.unavailable ??
     (file.binary
@@ -558,7 +685,7 @@ byId("find-open").addEventListener("click", openFind);
 window.addEventListener(
   "keydown",
   (event) => {
-    if (discussion.open) return;
+    if (discussion.open || edit) return;
     if (
       (event.ctrlKey || event.metaKey) &&
       !event.altKey &&
@@ -584,6 +711,7 @@ function goToLine(line, fromOld) {
       `Line ${line} is not shown on the ${fromOld ? "base" : newSideLabel} side.`;
     return;
   }
+  if (!fromOld) workingLine = line;
   for (const marked of document.querySelectorAll(".line.goto"))
     marked.classList.remove("goto");
   row.classList.add("goto");
@@ -970,11 +1098,12 @@ window.addEventListener("message", (event) => {
     if (!snapshot.files.some((entry) => entry.path === selected))
       selected = snapshot.files[0]?.path;
     renderTree();
-    const quiet = quietRefresh && selected === file?.path;
+    const quiet = quietRefresh && selected && selected === file?.path;
     quietRefresh = false;
     if (quiet) reloadFile();
     else if (selected) selectFile(selected);
     else {
+      clearFile();
       byId("filename").textContent = "No changes";
       persist();
     }
@@ -993,10 +1122,29 @@ window.addEventListener("message", (event) => {
   } else if (message.type === "refresh") {
     refresh(true);
   } else if (message.type === "file" && message.requestId === fileRequest) {
+    renderedFileRequest = fileRequest;
     fileRequest = undefined;
     const keepView = quietFile && file?.path === message.file.path;
     quietFile = false;
     renderFile(message.file, keepView);
+  } else if (message.type === "editLine" && message.path === file?.path) {
+    startEditing(message.line);
+  } else if (
+    message.type === "fileSaved" &&
+    edit?.requestId &&
+    message.requestId === edit.requestId
+  ) {
+    finishEditing(true);
+  } else if (
+    message.type === "error" &&
+    edit?.requestId &&
+    message.requestId === edit.requestId
+  ) {
+    edit.requestId = undefined;
+    setSaving(false);
+    byId("error").textContent = message.error;
+    byId("error").hidden = false;
+    editor.focus();
   } else if (
     message.type === "error" &&
     (message.requestId === listRequest ||
@@ -1071,8 +1219,9 @@ function addNote(row, fromOld) {
 for (const pane of [oldPane, newPane])
   pane.addEventListener("click", (event) => {
     const row = event.target.closest?.(".line");
-    if (!row || event.target.closest(".sensitive")) return;
+    if (edit || !row || event.target.closest(".sensitive")) return;
     if (!getSelection()?.isCollapsed) return;
+    if (pane === newPane) workingLine = Number(row.dataset.line);
     addNote(row, pane === oldPane);
   });
 notesText.addEventListener("input", persist);
@@ -1109,7 +1258,7 @@ byId("notes-clear").addEventListener("click", () => {
   notes.hidden = true;
   persist();
 });
-byId("refresh").addEventListener("click", refresh);
+byId("refresh").addEventListener("click", () => refresh(true));
 byId("expressions").addEventListener("click", () =>
   vscode.postMessage({ type: "expressions", requestId: ++requestId }),
 );
@@ -1172,6 +1321,7 @@ byId("open").addEventListener("click", () => {
       type: "open",
       requestId: ++requestId,
       path: file.path,
+      line: file.binary ? undefined : targetWorkingLine(),
     });
 });
 oldPane.addEventListener("scroll", () => synchronize(true));

@@ -118,6 +118,16 @@ async function run() {
   assert.equal(panel.title, "owner/target#9");
   await panel.send({ type: "file", requestId: 4, path: "sample.txt" });
   assert.deepEqual(panel.webview.messages.at(-1).file.newLines, ["new"]);
+  await panel.send({
+    type: "saveFile",
+    requestId: 41,
+    fileRequestId: 4,
+    text: "not local",
+  });
+  assert.match(
+    panel.webview.messages.at(-1).error,
+    /no longer has an editable file/,
+  );
 
   await panel.send({
     type: "openPullRequest",

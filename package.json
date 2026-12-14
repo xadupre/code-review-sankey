@@ -54,6 +54,11 @@
         "command": "codeReviewSankey.openFileInNewTab",
         "title": "Open in New Editor Tab",
         "category": "Code Review Sankey"
+      },
+      {
+        "command": "codeReviewSankey.editInPlace",
+        "title": "Edit in Place",
+        "category": "Code Review Sankey"
       }
     ],
     "submenus": [
@@ -96,9 +101,18 @@
         {
           "command": "codeReviewSankey.openFileInNewTab",
           "when": "false"
+        },
+        {
+          "command": "codeReviewSankey.editInPlace",
+          "when": "false"
         }
       ],
       "webview/context": [
+        {
+          "command": "codeReviewSankey.editInPlace",
+          "when": "webviewId == 'codeReviewSankey' && webviewSection == 'file' && fileEditable",
+          "group": "navigation@1"
+        },
         {
           "command": "codeReviewSankey.openFileInNewTab",
           "when": "webviewId == 'codeReviewSankey' && webviewSection == 'file' && fileOpenable"

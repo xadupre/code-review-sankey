@@ -158,7 +158,9 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
   let nextPullRequest: PullRequest | undefined;
   let pickerRequests = 0;
   let pausePicker: Promise<void> | undefined;
-  const opened: string[] = [];
+  const opened: { path: string; line: number }[] = [];
+  let shownFile: { path: string; requestId: number } | undefined;
+  let nextSaveError: string | undefined;
   const openedPullRequests: string[] = [];
   const copied: string[] = [];
   const description = [
@@ -182,6 +184,8 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
       path: string;
       text: string;
       url: string;
+      line: number;
+      fileRequestId: number;
     }) => {
       let response: object;
       try {
@@ -266,7 +270,18 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
           const file = pullRequest
             ? await pullRequest.loadFile(message.path)
             : await repository.loadFile(snapshot, message.path);
+          shownFile = { path: file.path, requestId: message.requestId };
           response = { type: "file", requestId: message.requestId, file };
+        } else if (message.type === "saveFile") {
+          assert.ok(shownFile);
+          assert.equal(message.fileRequestId, shownFile.requestId);
+          if (nextSaveError) {
+            const error = nextSaveError;
+            nextSaveError = undefined;
+            throw new Error(error);
+          }
+          await write(directory, shownFile.path, message.text);
+          response = { type: "fileSaved", requestId: message.requestId };
         } else if (message.type === "expressions") {
           expressionEdits++;
           repository.expressions = compileSearchExpressions(nextExpressions);
@@ -282,7 +297,7 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
           );
           return;
         } else {
-          opened.push(message.path);
+          opened.push({ path: message.path, line: message.line });
           return;
         }
       } catch (error) {
@@ -626,7 +641,81 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
   await page.waitForFunction(
     () => document.getElementById("filename")!.textContent === "src/code.txt",
   );
-  assert.deepEqual(opened, ["src/code.txt"]);
+  assert.deepEqual(opened, [{ path: "src/code.txt", line: 11 }]);
+
+  progress("testing in-place editing");
+  const editContext = JSON.parse(
+    (await page
+      .locator('#new .line[data-line="101"]')
+      .getAttribute("data-vscode-context"))!,
+  );
+  assert.equal(editContext.fileEditable, true);
+  await page.evaluate(({ filePath, fileLine }) => {
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { type: "editLine", path: filePath, line: fileLine },
+      }),
+    );
+  }, editContext);
+  const editor = page.locator("#edit-text");
+  await editor.waitFor();
+  assert.equal(
+    await editor.evaluate((input) => document.activeElement === input),
+    true,
+  );
+  assert.equal(
+    await editor.evaluate(
+      (input: HTMLTextAreaElement) =>
+        input.value.slice(0, input.selectionStart).split("\n").length,
+    ),
+    101,
+  );
+  await page.keyboard.type("cancelled ");
+  await page.keyboard.press("Escape");
+  await editor.waitFor({ state: "hidden" });
+  const original = `${changed.join("\n")}\n`;
+  assert.equal(
+    await readFile(path.join(directory, "src/code.txt"), "utf8"),
+    original,
+  );
+  await page.locator("#edit-open").click();
+  assert.equal(
+    await editor.evaluate(
+      (input: HTMLTextAreaElement) =>
+        input.value.slice(0, input.selectionStart).split("\n").length,
+    ),
+    11,
+  );
+  const edited = original.replace(
+    "changed line\n",
+    "edited here\nanother line\n",
+  );
+  await editor.fill(edited);
+  nextSaveError = "The file changed on disk.";
+  await editor.press("Control+Enter");
+  await page.locator("#error").waitFor();
+  assert.match(
+    (await page.locator("#error").textContent())!,
+    /changed on disk/,
+  );
+  assert.equal(await editor.inputValue(), edited);
+  await page.locator("#edit-save").click();
+  await page.waitForFunction(
+    () =>
+      document.querySelector('#new .line[data-line="11"] .line-code')
+        ?.textContent === "edited here",
+  );
+  assert.equal(
+    await readFile(path.join(directory, "src/code.txt"), "utf8"),
+    edited,
+  );
+  assert.equal(await editor.isHidden(), true);
+  assert.equal(opened.length, 1);
+  assert.equal(
+    await page.locator("#notes-text").inputValue(),
+    "src/code.txt:11 why this change?\nsrc/code.txt:12 (base) keep this",
+  );
+
   await page.locator("#filter").fill("unsafe");
   progress("testing filtering and search expressions");
   assert.equal(await page.locator("#tree button").count(), 1);
@@ -735,6 +824,13 @@ test("Sankey webview loads real Git diffs, navigates, scrolls, resizes and switc
   );
   assert.equal(await page.locator("#expressions").isHidden(), true);
   assert.equal(await page.locator("#open").isHidden(), true);
+  assert.equal(await page.locator("#edit-open").isHidden(), true);
+  assert.equal(
+    await page
+      .locator('#new .line[data-line="30"]')
+      .getAttribute("data-vscode-context"),
+    null,
+  );
   assert.equal(
     JSON.parse(
       (await page

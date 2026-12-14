@@ -9,7 +9,8 @@ import {
   parsePullRequestUrl,
   type PullRequest,
 } from "./github";
-import { DiffRepository, directoryTitle } from "./git";
+import { DiffRepository, directoryTitle, readEditableText } from "./git";
+import { checkLines, MAX_BYTES, textLines } from "./patch";
 import { renderHtml } from "./render";
 import {
   compileSearchExpressions,
@@ -20,8 +21,12 @@ import type { DiffFile, DiffMode, DiffSnapshot, GitHubSnapshot } from "./types";
 /** Open panels, each with a function opening one of its files in an editor. */
 const panels = new Map<
   vscode.WebviewPanel,
-  (path: string, preview: boolean) => Promise<void>
+  (path: string, preview: boolean, line?: number) => Promise<void>
 >();
+
+function isLine(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
 
 function configuredAllowlist(): string {
   return allowlistPath(
@@ -360,6 +365,64 @@ interface PanelDiff {
   loadFile(name: string): DiffFile | Promise<DiffFile>;
 }
 
+async function saveWorkingTreeFile(
+  snapshot: DiffSnapshot,
+  file: DiffFile,
+  text: string,
+  isCurrent: () => boolean,
+): Promise<void> {
+  if (
+    file.binary ||
+    file.unavailable ||
+    file.status === "D" ||
+    file.status === "T" ||
+    file.status === "U"
+  )
+    throw new Error("This file cannot be edited in place.");
+  if (Buffer.byteLength(text) > MAX_BYTES || /[\0\r]/.test(text))
+    throw new Error("The edit must be plain text and at most 4 MiB.");
+  checkLines(textLines(text));
+
+  const expected =
+    file.newLines.join("\n") +
+    (file.newLines.length > 0 && !file.newNoFinalNewline ? "\n" : "");
+  const stale = "The file changed on disk. Refresh the diff before editing.";
+  const diskText = await readEditableText(snapshot.root, file.path);
+  if (diskText.replace(/\r\n/g, "\n") !== expected) throw new Error(stale);
+
+  const target = vscode.Uri.joinPath(vscode.Uri.file(snapshot.root), file.path);
+  const document = await vscode.workspace.openTextDocument(target);
+  if ((await readEditableText(snapshot.root, file.path)) !== diskText)
+    throw new Error(stale);
+  if (!isCurrent()) throw new Error("The comparison changed. Try again.");
+  if (document.isDirty)
+    throw new Error("Save or discard this file's changes in VS Code first.");
+  const original = document.getText();
+  if (original.replace(/\r\n/g, "\n") !== expected.replace(/^\uFEFF/, ""))
+    throw new Error(stale);
+  const replacement =
+    document.eol === vscode.EndOfLine.CRLF ? text.replace(/\n/g, "\r\n") : text;
+  const edit = new vscode.WorkspaceEdit();
+  edit.replace(
+    target,
+    new vscode.Range(
+      document.positionAt(0),
+      document.positionAt(original.length),
+    ),
+    replacement,
+  );
+  if (!(await vscode.workspace.applyEdit(edit)))
+    throw new Error("VS Code could not apply the edit.");
+  if (document.getText() !== replacement)
+    throw new Error(
+      "The VS Code buffer changed while applying the edit. Review it before saving.",
+    );
+  if (!(await document.save()))
+    throw new Error(
+      "VS Code could not save the file. Check its editor buffer.",
+    );
+}
+
 function openPanel(
   context: vscode.ExtensionContext,
   mode: DiffMode,
@@ -384,12 +447,19 @@ function openPanel(
   let loadSelectedPullRequest: (() => Promise<PanelDiff>) | undefined;
   let selectingPullRequest: AbortController | undefined;
   let generation = 0;
+  let latestFileRequest: number | undefined;
+  let displayedFile: DiffFile | undefined;
+  let savingFile = false;
   let disposed = false;
   const cancelPullRequestSelection = () => {
     selectingPullRequest?.abort();
     selectingPullRequest = undefined;
   };
-  const openEntry = async (name: string, preview: boolean): Promise<void> => {
+  const openEntry = async (
+    name: string,
+    preview: boolean,
+    line?: number,
+  ): Promise<void> => {
     const snapshot = diff?.snapshot;
     if (!snapshot || snapshot.mode === "github")
       throw new Error("This file cannot be opened from the working tree.");
@@ -403,6 +473,10 @@ function openPanel(
     await vscode.window.showTextDocument(target, {
       preview,
       viewColumn: preview ? vscode.ViewColumn.Active : vscode.ViewColumn.Beside,
+      selection:
+        line === undefined
+          ? undefined
+          : new vscode.Range(line - 1, 0, line - 1, 0),
     });
   };
   const listener = panel.webview.onDidReceiveMessage(
@@ -410,7 +484,8 @@ function openPanel(
       if (!message || typeof message !== "object") return;
       if (!("type" in message) || !("requestId" in message)) return;
       const { type, requestId } = message;
-      if (!Number.isSafeInteger(requestId)) return;
+      if (typeof requestId !== "number" || !Number.isSafeInteger(requestId))
+        return;
       try {
         if (
           type === "list" &&
@@ -425,6 +500,7 @@ function openPanel(
           const currentGeneration = ++generation;
           if (message.mode !== "github") currentPullRequestUrl = undefined;
           diff = undefined;
+          displayedFile = undefined;
           let result: PanelDiff;
           if (message.mode === "github" && choosePullRequest) {
             if (!loadSelectedPullRequest)
@@ -471,9 +547,45 @@ function openPanel(
         ) {
           if (!diff) throw new Error("Refresh the file list first.");
           const currentGeneration = generation;
+          latestFileRequest = requestId;
+          displayedFile = undefined;
           const file = await diff.loadFile(message.path);
-          if (disposed || generation !== currentGeneration) return;
+          if (
+            disposed ||
+            generation !== currentGeneration ||
+            latestFileRequest !== requestId
+          )
+            return;
+          displayedFile = file;
           await panel.webview.postMessage({ type: "file", requestId, file });
+        } else if (type === "saveFile") {
+          const snapshot = diff?.snapshot;
+          const file = displayedFile;
+          if (
+            !snapshot ||
+            snapshot.mode === "github" ||
+            !file ||
+            !("fileRequestId" in message) ||
+            message.fileRequestId !== latestFileRequest ||
+            !("text" in message) ||
+            typeof message.text !== "string"
+          )
+            throw new Error("This comparison no longer has an editable file.");
+          if (savingFile) throw new Error("A save is already in progress.");
+          savingFile = true;
+          try {
+            await saveWorkingTreeFile(
+              snapshot,
+              file,
+              message.text,
+              () => !disposed && displayedFile === file,
+            );
+            if (displayedFile === file) displayedFile = undefined;
+            if (!disposed)
+              await panel.webview.postMessage({ type: "fileSaved", requestId });
+          } finally {
+            savingFile = false;
+          }
         } else if (type === "expressions" && directory) {
           await editExpressions(directory);
         } else if (type === "openPullRequest") {
@@ -499,7 +611,13 @@ function openPanel(
           "path" in message &&
           typeof message.path === "string"
         ) {
-          await openEntry(message.path, true);
+          await openEntry(
+            message.path,
+            true,
+            "line" in message && isLine(message.line)
+              ? message.line
+              : undefined,
+          );
         }
       } catch (error) {
         if (type === "expressions")
@@ -555,15 +673,35 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.commands.registerCommand(
       "codeReviewSankey.openFileInNewTab",
-      async (context?: { filePath?: unknown }) => {
+      async (context?: { filePath?: unknown; fileLine?: unknown }) => {
         const name = context?.filePath;
         const open = [...panels].find(([panel]) => panel.active)?.[1];
         if (typeof name !== "string" || !open) return;
         try {
-          await open(name, false);
+          await open(
+            name,
+            false,
+            isLine(context?.fileLine) ? context.fileLine : undefined,
+          );
         } catch (error) {
           await vscode.window.showErrorMessage(errorMessage(error));
         }
+      },
+    ),
+  );
+  context.subscriptions.push(
+    vscode.commands.registerCommand(
+      "codeReviewSankey.editInPlace",
+      async (context?: { filePath?: unknown; fileLine?: unknown }) => {
+        const panel = [...panels.keys()].find((panel) => panel.active);
+        const name = context?.filePath;
+        const line = context?.fileLine;
+        if (panel && typeof name === "string" && isLine(line))
+          await panel.webview.postMessage({
+            type: "editLine",
+            path: name,
+            line,
+          });
       },
     ),
   );

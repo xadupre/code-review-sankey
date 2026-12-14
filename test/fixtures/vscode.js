@@ -1,11 +1,15 @@
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- The extension loads this test double via CommonJS.
 const path = require("node:path");
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- See above.
+const { readFile, writeFile } = require("node:fs/promises");
 
 const state = {
   commands: new Map(),
   panels: [],
   pickers: [],
   opened: [],
+  editors: [],
+  documents: new Map(),
   errors: [],
 };
 const disposable = () => ({ dispose() {} });
@@ -27,6 +31,24 @@ class Uri {
   }
   toString() {
     return this.scheme === "file" ? `file://${this.value}` : this.value;
+  }
+}
+
+class Range {
+  constructor(start, end, endLine, endCharacter) {
+    this.start =
+      typeof start === "number" ? { line: start, character: end } : start;
+    this.end =
+      typeof start === "number"
+        ? { line: endLine, character: endCharacter }
+        : end;
+  }
+}
+
+class WorkspaceEdit {
+  changes = [];
+  replace(uri, range, text) {
+    this.changes.push({ uri, range, text });
   }
 }
 
@@ -104,6 +126,9 @@ class Panel {
 module.exports = {
   state,
   Uri,
+  Range,
+  WorkspaceEdit,
+  EndOfLine: { LF: 1, CRLF: 2 },
   ViewColumn: { Active: 1, Beside: 2 },
   commands: {
     registerCommand(name, callback) {
@@ -120,6 +145,41 @@ module.exports = {
       get: (name, fallback) =>
         name === "allowlistPath" ? process.env.SANKEY_TEST_ALLOWLIST : fallback,
     }),
+    async openTextDocument(uri) {
+      const current = state.documents.get(uri.fsPath);
+      if (current?.isDirty) return current;
+      const disk = await readFile(uri.fsPath, "utf8");
+      const document = {
+        eol: disk.includes("\r\n") ? 2 : 1,
+        isDirty: false,
+        text: disk.replace(/^\uFEFF/, ""),
+        getText() {
+          return this.text;
+        },
+        positionAt: (offset) => ({ offset }),
+        async save() {
+          await writeFile(
+            uri.fsPath,
+            (disk.startsWith("\uFEFF") ? "\uFEFF" : "") + this.text,
+          );
+          this.isDirty = false;
+          return true;
+        },
+      };
+      state.documents.set(uri.fsPath, document);
+      return document;
+    },
+    async applyEdit(edit) {
+      for (const { uri, range, text } of edit.changes) {
+        const document = state.documents.get(uri.fsPath);
+        document.text =
+          document.text.slice(0, range.start.offset) +
+          text +
+          document.text.slice(range.end.offset);
+        document.isDirty = true;
+      }
+      return true;
+    },
   },
   window: {
     activeTextEditor: undefined,
@@ -135,6 +195,9 @@ module.exports = {
     },
     showErrorMessage: async (message) => {
       state.errors.push(message);
+    },
+    showTextDocument: async (uri, options) => {
+      state.editors.push({ uri, options });
     },
   },
   authentication: { getSession: async () => undefined },

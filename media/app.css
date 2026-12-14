@@ -352,9 +352,38 @@ body.resizing {
 }
 
 #new,
+#edit,
 #pr-details {
   grid-column: 3;
   grid-row: 1;
+}
+
+#edit {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  gap: 4px;
+}
+
+#edit-text {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  padding: 0 6px;
+  resize: none;
+  color: var(--vscode-editor-foreground, #ddd);
+  background: var(--vscode-editor-background, #1e1e1e);
+}
+
+.edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+#split.editing :is(#new, #links, #overview) {
+  visibility: hidden;
 }
 
 #overview {
