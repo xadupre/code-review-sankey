@@ -14,7 +14,9 @@ and install it with `code --install-extension path/to/package.vsix`.
 
 Run `./install.sh` to build the extension package and install it with
 `code --install-extension`, then reload VS Code windows. Requires Node.js 22+,
-npm, and the VS Code `code` command.
+npm, and the VS Code `code` command. In WSL, install Node.js and npm inside your
+Linux distribution; the Windows versions on `PATH` cannot build from the WSL
+checkout.
 
 ## Run
 
