@@ -25,8 +25,27 @@ if ! command -v code > /dev/null 2>&1; then
     exit 1
 fi
 
-if [[ ! -d node_modules ]]; then
-    npm ci --silent
+if ! command -v node > /dev/null 2>&1 || ! command -v npm > /dev/null 2>&1; then
+    printf '%s\n' 'Node.js 22+ and npm are required on PATH. In WSL, install them inside your Linux distribution.' >&2
+    exit 1
+fi
+
+node_major="$(node -p 'process.versions.node.split(".")[0]')"
+if (( node_major < 22 )); then
+    printf 'Node.js 22+ is required (found major version %s).\n' "$node_major" >&2
+    exit 1
+fi
+
+if [[ "$(uname -s)" == Linux ]] && command -v wslpath > /dev/null 2>&1; then
+    npm_prefix="$(npm prefix)"
+    if [[ "$npm_prefix" != /* ]]; then
+        printf '%s\n' 'Windows npm was found on PATH. In WSL, use npm installed inside your Linux distribution.' >&2
+        exit 1
+    fi
+fi
+
+if [[ ! -x node_modules/.bin/vsce || ! -x node_modules/.bin/tsc ]]; then
+    npm ci --include=dev
 fi
 
 BUILD="$(mktemp -d)"
@@ -34,6 +53,6 @@ require_path 'the temporary directory' "$BUILD"
 trap 'rm -rf -- "$BUILD"' EXIT
 VSIX="$BUILD/code-review-sankey.vsix"
 require_path 'the package path' "$VSIX"
-npm run package --silent -- --out "$VSIX"
+npm run package -- --out "$VSIX"
 code --install-extension "$VSIX" --force
 printf '%s\n' 'Code Review Sankey installed. Reload VS Code windows to use it.'
